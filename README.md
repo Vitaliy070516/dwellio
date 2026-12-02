@@ -271,6 +271,12 @@ make check
 make tf-validate
 ```
 
+- **Прод-образ і стек** ([`Dockerfile`](Dockerfile), [`compose.prod.yaml`](compose.prod.yaml)): multi-stage збірка (296 МБ проти 3.2 ГБ dev-образу), один образ `app` для php-fpm, Reverb і воркерів, `web` — Caddy з автоматичним TLS. PostgreSQL / Redis / RabbitMQ — у мережі `internal` без портів і виходу в інтернет, з паролями; ліміти пам'яті під `t3.small`. Перевірка ззовні — `scripts/smoke.sh` (TLS, WebSocket 101, генерація до `completed`). Деплой — [ранбук першого деплою](docs/runbooks/first-deploy.md).
+
+```bash
+make prod-build prod-up prod-migrate prod-seed prod-smoke
+```
+
 - **AWS** — з тижня 3, за [ранбуком безпечного старту](docs/runbooks/aws-account-setup.md): root лише з MFA і для білінгу, SSO-профілі `dwellio-admin` (bootstrap) і `dwellio-tf` (щодня), ліміти в консолях Anthropic / Voyage, `terraform destroy` після демо.
 - **Kubernetes** — тиждень 4: Kustomize overlays, HPA, k3d.
 
