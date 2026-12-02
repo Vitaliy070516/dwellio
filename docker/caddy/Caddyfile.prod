@@ -1,0 +1,62 @@
+# Прод-проксі (День 16): єдина точка входу на EC2, порти 80/443 — єдині відкриті в Security Group.
+#
+#   браузер ──https/wss :443──▶ Caddy ─┬─▶ reverb:8080        /app/*      (WebSocket, Reverb)
+#                                      ├─▶ статика з public/  /build/*, favicon, robots
+#                                      └─▶ app:9000 FastCGI   усе інше    (php-fpm, Laravel)
+#
+# TLS — автоматичний (ACME, Let's Encrypt з запасним ZeroSSL), сертифікати в томі caddy-data,
+# щоб перезапуск контейнера не випускав новий сертифікат (ліміти Let's Encrypt).
+# APP_DOMAIN=localhost (локальна перевірка) → сертифікат від внутрішнього CA Caddy, без ACME.
+{
+	admin off
+	servers {
+		# HTTP/3 (QUIC) вимкнено: Security Group відкриває лише TCP 443, а UDP 443 — зайвий порт і зайва пам'ять.
+		protocols h1 h2
+	}
+}
+
+{$APP_DOMAIN:localhost} {
+	root * /var/www/html/public
+	encode zstd gzip
+
+	# WebSocket Reverb: Echo в браузері підключається до того самого origin (wss://<домен>/app/<key>).
+	@ws path /app/*
+	handle @ws {
+		reverse_proxy reverb:8080
+	}
+
+	# HTTP API Reverb (/apps/{id}/events) назовні не віддаємо: публікують лише воркери всередині Docker.
+	@reverbApi path /apps/*
+	handle @reverbApi {
+		respond 404
+	}
+
+	# Зібраний Vite: імена з хешем вмісту → можна кешувати назавжди.
+	@build path /build/*
+	header @build Cache-Control "public, max-age=31536000, immutable"
+
+	handle {
+		# FastCGI замість HTTP-проксі: Caddy сам передає REMOTE_ADDR = справжній IP клієнта і HTTPS=on.
+		# Тобто Laravel не мусить довіряти X-Forwarded-* (TRUSTED_PROXIES порожній) — підробити IP
+		# заголовком і обійти ліміти «на IP» неможливо в принципі, а не «завдяки правильному списку».
+		php_fastcgi app:9000 {
+			# Трохи більше за request_terminate_timeout php-fpm (85 с): обриває застосунок, а не проксі.
+			read_timeout 90s
+		}
+		file_server
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Frame-Options "DENY"
+		-Server
+		-X-Powered-By
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}

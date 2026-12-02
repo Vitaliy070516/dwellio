@@ -39,6 +39,12 @@ variable "root_volume_gb" {
   }
 }
 
+variable "repo_url" {
+  description = "Публічний git-репозиторій: compose.prod.yaml, конфіги й scripts/deploy.sh (код застосунку — в образах GHCR)"
+  type        = string
+  default     = "https://github.com/Vitaliy070516/dwellio.git"
+}
+
 variable "swap_gb" {
   description = "Розмір swap-файлу, 0 — без swap. Страховка від OOM на піках, а не запас RAM (ADR-006)"
   type        = number

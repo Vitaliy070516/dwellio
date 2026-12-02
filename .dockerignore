@@ -1,0 +1,59 @@
+# Контекст збірки прод-образу (Dockerfile). Головне правило: у образ не потрапляють секрети
+# (.env*, tfvars, ~/.aws) і нічого, що не потрібно в рантаймі — образ публічний у GHCR.
+.git
+.github
+.gitlab-ci.yml
+.idea
+.vscode
+.claude
+.codex
+.cursor
+.editorconfig
+.phpunit.cache
+.phpunit.result.cache
+
+.env
+.env.*
+!.env.example
+auth.json
+
+# Ставляться всередині збірки з lock-файлів (composer install --no-dev / npm ci), а не копіюються з хоста.
+vendor
+node_modules
+public/build
+public/hot
+public/storage
+
+# Рантайм-стан і кеші хоста (кеш конфігу з локальними значеннями зламав би прод).
+bootstrap/cache/*.php
+storage/logs/*
+storage/framework/cache/*
+storage/framework/sessions/*
+storage/framework/views/*
+storage/framework/testing
+storage/framework/phpstan
+storage/pail
+storage/*.key
+
+# Не потрібно в рантаймі.
+tests
+# docs/openapi.json віддається на /docs/api.json (ApiDocsController) — решту docs/ відкидаємо.
+docs/*
+!docs/openapi.json
+terraform
+exported_sessions
+docker/grafana
+docker/loki
+docker/prometheus
+compose*.yaml
+Dockerfile
+.dockerignore
+.gitattributes
+.gitignore
+scripts
+Makefile
+*.md
+phpunit.xml
+phpstan.neon
+pint.json
+vitest.config.js

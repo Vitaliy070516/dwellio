@@ -1,0 +1,272 @@
+# Prod-light (День 16): увесь застосунок на одному EC2 t3.small (ADR-006) з Docker Compose.
+#
+#   docker compose -p dwellio -f compose.prod.yaml --env-file .env.prod up -d
+#   (обгортки — `make prod-*`, на сервері — scripts/deploy.sh)
+#
+# Відмінності від dev (compose.yaml):
+# - образи з Dockerfile (код усередині, без bind-mount), php-fpm замість `artisan serve`;
+# - назовні відкритий лише Caddy (80/443, TLS); PostgreSQL / Redis / RabbitMQ — у мережі `backend`
+#   з `internal: true`: без опублікованих портів і без виходу в інтернет, з паролями;
+# - ліміти пам'яті під 2 ГБ (сума лімітів ≈ 1.6 ГБ — це стеля, а не очікуване споживання);
+# - restart: unless-stopped і ротація логів (диск gp3 20 ГБ не заповниться логами).
+
+x-logging: &logging
+    driver: json-file
+    options:
+        max-size: '10m'
+        max-file: '3'
+
+# Образи: локально — `make prod-build`, на сервері — `docker compose pull` з GHCR (День 17 — з CI).
+# Тег обов'язковий: `latest` на проді = невідомо, яка версія працює, і неможливий откат.
+x-app-image: &app-image '${DWELLIO_IMAGE_PREFIX:-ghcr.io/vitaliy070516/dwellio}-app:${DWELLIO_TAG:?DWELLIO_TAG is required (git SHA)}'
+
+# Спільне для всіх PHP-процесів (php-fpm, Reverb, воркери, разові artisan-команди).
+x-app: &app
+    image: *app-image
+    env_file: .env.prod
+    # Інфраструктурна «проводка» — тут, а не в .env.prod: її не можна випадково зламати правкою секретів.
+    environment:
+        APP_ENV: production
+        APP_DEBUG: 'false'
+        DB_CONNECTION: pgsql
+        DB_HOST: pgsql
+        DB_PORT: '5432'
+        REDIS_CLIENT: phpredis
+        REDIS_HOST: redis
+        REDIS_PORT: '6379'
+        RABBITMQ_HOST: rabbitmq
+        RABBITMQ_PORT: '5672'
+        QUEUE_CONNECTION: rabbitmq
+        CACHE_STORE: redis
+        BROADCAST_CONNECTION: reverb
+        # Сервер → Reverb (публікація подій): напряму в контейнер, без TLS, усередині Docker.
+        REVERB_HOST: reverb
+        REVERB_PORT: '8080'
+        REVERB_SCHEME: http
+        REVERB_SCALING_ENABLED: 'true'
+        # Браузер → Reverb: той самий origin, що й сторінка (wss://<домен>/app/... через Caddy).
+        REVERB_CLIENT_HOST: ''
+        REVERB_ALLOWED_ORIGINS: '${APP_DOMAIN:-localhost}'
+        # Caddy передає справжній IP через FastCGI (REMOTE_ADDR) — X-Forwarded-* не довіряємо нікому.
+        TRUSTED_PROXIES: ''
+        # JSON у stderr → `docker logs` → Loki (День 19). Файлів логів у контейнері немає.
+        LOG_CHANNEL: stderr
+        LOG_STDERR_FORMATTER: 'Monolog\Formatter\JsonFormatter'
+        SESSION_SECURE_COOKIE: 'true'
+    networks:
+        - edge
+        - backend
+    restart: unless-stopped
+    logging: *logging
+    security_opt:
+        - 'no-new-privileges:true'
+    cap_drop:
+        - ALL
+
+services:
+    # ---- Точка входу: TLS, статика, маршрутизація ----
+    web:
+        image: '${DWELLIO_IMAGE_PREFIX:-ghcr.io/vitaliy070516/dwellio}-web:${DWELLIO_TAG:?DWELLIO_TAG is required (git SHA)}'
+        build:
+            context: .
+            target: web
+        environment:
+            APP_DOMAIN: '${APP_DOMAIN:-localhost}'
+        ports:
+            - '${HTTP_PORT:-80}:80'
+            - '${HTTPS_PORT:-443}:443'
+        volumes:
+            # Сертифікати й ACME-акаунт: без тому кожен рестарт = новий сертифікат → ліміти Let's Encrypt.
+            - 'caddy-data:/data'
+            - 'caddy-config:/config'
+        networks:
+            - edge
+        depends_on:
+            app:
+                condition: service_healthy
+            reverb:
+                condition: service_healthy
+        restart: unless-stopped
+        logging: *logging
+        security_opt:
+            - 'no-new-privileges:true'
+        cap_drop:
+            - ALL
+        cap_add:
+            - NET_BIND_SERVICE
+        mem_limit: 64m
+
+    # ---- php-fpm: HTTP API і сторінки ----
+    app:
+        <<: *app
+        build:
+            context: .
+            target: app
+            args:
+                APP_VERSION: '${DWELLIO_TAG:-dev}'
+        healthcheck:
+            test: ['CMD', 'fpm-healthcheck.sh']
+            interval: 10s
+            timeout: 5s
+            retries: 3
+            start_period: 20s
+        depends_on:
+            pgsql:
+                condition: service_healthy
+            redis:
+                condition: service_healthy
+            rabbitmq:
+                condition: service_healthy
+        # Більше за process_control_timeout fpm (85 с): дефолтні 10 с Docker обірвали б поточні запити SIGKILL-ом.
+        stop_grace_period: 90s
+        # 4 воркери fpm × ~40 МБ + master + OPcache 64 МБ (спільна пам'ять) — fpm-pool.conf.
+        mem_limit: 320m
+
+    # ---- Reverb (WebSockets) ----
+    reverb:
+        <<: *app
+        command: ['php', 'artisan', 'reverb:start', '--host=0.0.0.0', '--port=8080']
+        # Образ успадковує STOPSIGNAL SIGQUIT від php-fpm, а Reverb ловить лише SIGINT/SIGTERM/SIGTSTP:
+        # без цього рядка `docker stop` вбивав би його дефолтною дією SIGQUIT (аварійно, з core dump).
+        stop_signal: SIGTERM
+        healthcheck:
+            test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:8080/up']
+            interval: 10s
+            timeout: 5s
+            retries: 3
+            start_period: 15s
+        depends_on:
+            redis:
+                condition: service_healthy
+        mem_limit: 128m
+
+    # ---- Воркери черг ----
+    # --memory: воркер сам м'яко завершується після Job, якщо переріс поріг (витік у довгоживучому процесі),
+    # і restart підіймає чистий — замість OOM-kill від cgroup посеред генерації (= повторна оплата токенів).
+    # stop_grace_period > --timeout: SIGTERM на деплої дає дочекати поточну Job (як у compose.yaml).
+    # stop_signal явно: Worker ловить і SIGQUIT (успадкований від php-fpm), але покладатися на збіг не варто.
+    worker-embeddings:
+        <<: *app
+        command: ['php', 'artisan', 'queue:work', 'rabbitmq', '--queue=embeddings', '--timeout=120', '--max-jobs=500', '--max-time=3600', '--memory=128']
+        depends_on:
+            pgsql:
+                condition: service_healthy
+            rabbitmq:
+                condition: service_healthy
+        stop_signal: SIGTERM
+        stop_grace_period: 150s
+        mem_limit: 160m
+    worker-generation:
+        <<: *app
+        command: ['php', 'artisan', 'queue:work', 'rabbitmq', '--queue=generation', '--timeout=270', '--max-jobs=200', '--max-time=3600', '--memory=128']
+        depends_on:
+            pgsql:
+                condition: service_healthy
+            rabbitmq:
+                condition: service_healthy
+            reverb:
+                condition: service_healthy
+        stop_signal: SIGTERM
+        stop_grace_period: 300s
+        mem_limit: 160m
+
+    # ---- Дані: лише мережа backend (internal), без ports ----
+    pgsql:
+        image: 'pgvector/pgvector:pg18'
+        # Під бюджет ADR-006: 30 з'єднань (4 fpm + 2 воркери + Reverb + artisan + запас) замість 100 дефолтних —
+        # кожне з'єднання = окремий процес Postgres із власною пам'яттю.
+        command:
+            - postgres
+            - -c
+            - max_connections=30
+            - -c
+            - shared_buffers=96MB
+            - -c
+            - effective_cache_size=256MB
+            - -c
+            - work_mem=4MB
+            - -c
+            - maintenance_work_mem=64MB
+        environment:
+            POSTGRES_DB: '${DB_DATABASE:-dwellio}'
+            POSTGRES_USER: '${DB_USERNAME:-dwellio}'
+            POSTGRES_PASSWORD: '${DB_PASSWORD:?DB_PASSWORD is required}'
+        volumes:
+            - 'pgsql-data:/var/lib/postgresql'
+        networks:
+            - backend
+        healthcheck:
+            test: ['CMD', 'pg_isready', '-q', '-d', '${DB_DATABASE:-dwellio}', '-U', '${DB_USERNAME:-dwellio}']
+            interval: 10s
+            timeout: 5s
+            retries: 5
+        restart: unless-stopped
+        logging: *logging
+        shm_size: 64m
+        mem_limit: 384m
+
+    redis:
+        image: 'redis:8-alpine'
+        # noeviction (ADR-006): у Redis лежать лічильники бюджету AI і rate limit. LRU тихо витіснив би їх
+        # під тиском пам'яті → бюджет «обнулився» б і платні виклики пішли далі. Краще помилка запису, ніж це.
+        # appendonly: рестарт Redis не скидає денний лічильник $ (інакше рестарт = новий денний бюджет).
+        # Пароль — бо Reverb шле в pub/sub серіалізований Application разом із secret (known issue Дня 6).
+        command:
+            - sh
+            - -c
+            - exec redis-server --requirepass "$$REDIS_PASSWORD" --maxmemory 96mb --maxmemory-policy noeviction --appendonly yes --appendfsync everysec
+        environment:
+            REDIS_PASSWORD: '${REDIS_PASSWORD:?REDIS_PASSWORD is required}'
+            REDISCLI_AUTH: '${REDIS_PASSWORD:?REDIS_PASSWORD is required}'
+        volumes:
+            - 'redis-data:/data'
+        networks:
+            - backend
+        healthcheck:
+            test: ['CMD', 'redis-cli', 'ping']
+            interval: 10s
+            timeout: 5s
+            retries: 5
+        restart: unless-stopped
+        logging: *logging
+        mem_limit: 128m
+
+    rabbitmq:
+        # Без -management: веб-UI на проді не потрібен (≈ 50–80 МБ RAM і ще один порт). Метрики — rabbitmq_prometheus.
+        image: 'rabbitmq:4-alpine'
+        hostname: rabbitmq
+        environment:
+            RABBITMQ_DEFAULT_USER: '${RABBITMQ_USER:-dwellio}'
+            RABBITMQ_DEFAULT_PASS: '${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD is required}'
+            RABBITMQ_DEFAULT_VHOST: '${RABBITMQ_VHOST:-/}'
+        volumes:
+            - 'rabbitmq-data:/var/lib/rabbitmq'
+            - './docker/rabbitmq/rabbitmq.prod.conf:/etc/rabbitmq/conf.d/90-dwellio.conf:ro'
+            - './docker/rabbitmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro'
+        networks:
+            - backend
+        healthcheck:
+            test: ['CMD', 'rabbitmq-diagnostics', '-q', 'ping']
+            interval: 10s
+            timeout: 10s
+            retries: 6
+            start_period: 30s
+        restart: unless-stopped
+        logging: *logging
+        mem_limit: 256m
+
+networks:
+    # Публічна сторона: Caddy і PHP-процеси (їм потрібен вихід до API Anthropic / Voyage).
+    edge:
+        driver: bridge
+    # Дані: internal = без маршруту назовні в обидва боки. Скомпрометований Redis не «подзвонить додому».
+    backend:
+        driver: bridge
+        internal: true
+
+volumes:
+    pgsql-data:
+    redis-data:
+    rabbitmq-data:
+    caddy-data:
+    caddy-config:

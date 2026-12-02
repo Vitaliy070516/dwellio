@@ -2,7 +2,7 @@
 # Первинне налаштування: Docker + Compose plugin і swap — страховка від OOM-killer на піках (ADR-006).
 set -euo pipefail
 
-dnf install -y docker
+dnf install -y docker git
 systemctl enable --now docker
 usermod -aG docker ec2-user
 
@@ -22,3 +22,9 @@ if [ ! -f /swapfile ]; then
   echo 'vm.swappiness=10' > /etc/sysctl.d/99-swappiness.conf
 fi
 %{ endif ~}
+
+# Робочий каталог деплою (День 16): compose.prod.yaml, конфіги, scripts/. Секретів у репозиторії немає —
+# .env.prod створюється на сервері (scripts/init-env-prod.sh), на Дні 18 — з SSM Parameter Store.
+if [ ! -d /opt/dwellio/.git ]; then
+  git clone --quiet ${repo_url} /opt/dwellio
+fi

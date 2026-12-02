@@ -32,7 +32,8 @@ resource "aws_instance" "app" {
   }
 
   user_data = templatefile("${path.module}/user_data.sh.tftpl", {
-    swap_gb = var.swap_gb
+    swap_gb  = var.swap_gb
+    repo_url = var.repo_url
   })
   user_data_replace_on_change = true
 
