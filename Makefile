@@ -133,7 +133,7 @@ tf-validate: ## terraform fmt -check + init -backend=false + validate (bootstrap
 # Не Identity Center: доступ до акаунта через нього потребує AWS Organizations, а вона переводить Free Plan на платний.
 AWS_PROFILE_ADMIN ?= dwellio-admin
 AWS_PROFILE_TF    ?= dwellio-tf
-AWS_LOGIN_REGION  ?= eu-central-1
+AWS_LOGIN_REGION  ?= eu-north-1
 p ?= $(AWS_PROFILE_TF)
 AWS_DOCKER = docker run --rm -it -u $$(id -u):$$(id -g) -e HOME=/tmp -v $(HOME)/.aws:/tmp/.aws
 AWS_IMAGE = amazon/aws-cli:2.32.0

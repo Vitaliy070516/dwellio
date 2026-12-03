@@ -139,7 +139,7 @@ make tf-plan
 docker run --rm -it -u $(id -u):$(id -g) -e HOME=/tmp -v ~/.aws:/tmp/.aws amazon/aws-cli:2.32.0 iam create-user --user-name probe --profile dwellio-tf
 ```
 
-- [ ] IAM Policy Simulator (консоль IAM → Policies → `dwellio-terraform-deployer` → Simulate), регіон `eu-central-1`. Очікувано **denied**:
+- [ ] IAM Policy Simulator (консоль IAM → Policies → `dwellio-terraform-deployer` → Simulate), регіон `eu-north-1`. Очікувано **denied**:
   - `ec2:RunInstances` на `instance/*` з ключем `ec2:InstanceType = m7i-flex.large`;
   - `ec2:RunInstances` на `volume/*` з `ec2:VolumeType = io2` і окремо з `ec2:VolumeSize = 100`;
   - `ec2:ModifyInstanceAttribute` з `ec2:Attribute/InstanceType = m7i-flex.large` (рев'ю: ключ не підтверджено офіційним довідником — якщо симулятор каже *allowed*, Deny не працює, і це треба записати);

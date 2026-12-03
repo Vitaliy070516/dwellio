@@ -5,7 +5,7 @@
 Передумова — [безпечний старт в AWS](aws-account-setup.md): bootstrap застосовано, профілі `dwellio-admin` і `dwellio-tf` налаштовано, бюджети активні.
 
 ```
-ноутбук (WSL2)                         GitHub                     AWS eu-central-1
+ноутбук (WSL2)                         GitHub                     AWS eu-north-1
 make prod-build ──push──▶ ghcr.io/…/dwellio-{app,web}:<sha> ◀──pull── EC2 /opt/dwellio
 git push ───────────────▶ репозиторій (compose, конфіги) ◀──git checkout <sha>──┘
 make tf-apply ─────────────────────────────────────────────▶ VPC, SG 80/443, EC2, EIP, S3

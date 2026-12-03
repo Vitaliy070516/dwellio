@@ -11,7 +11,7 @@ variable "aws_account_id" {
 variable "region" {
   description = "Регіон state-бакета і prod-стеку"
   type        = string
-  default     = "eu-central-1"
+  default     = "eu-north-1"
 }
 
 variable "alert_email" {

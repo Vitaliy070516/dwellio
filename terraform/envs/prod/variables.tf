@@ -9,9 +9,9 @@ variable "aws_account_id" {
 }
 
 variable "region" {
-  description = "Регіон AWS (Франкфурт — найближчий до Києва з повним набором сервісів)"
+  description = "Регіон AWS (Стокгольм — за ним закріплено акаунт нового типу)"
   type        = string
-  default     = "eu-central-1"
+  default     = "eu-north-1"
 }
 
 variable "instance_type" {
