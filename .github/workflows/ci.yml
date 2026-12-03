@@ -7,7 +7,12 @@ on:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # На main не скасовуємо: обірваний посередині publish лишив би в реєстрі app без web того самого SHA.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Найменші права для GITHUB_TOKEN. Виняток (packages: write) — лише в job publish.
+permissions:
+  contents: read
 
 jobs:
   quality:
@@ -121,3 +126,111 @@ jobs:
 
       - name: validate
         run: terraform validate
+
+  # Прод-образи (День 17): зібрати один раз і перевірити саме їх — увесь compose.prod.yaml на Fake AI ($0).
+  # Тут виконується чужий код (composer, npm, базові образи), тому прав на запис у реєстр цей job не має.
+  images:
+    name: Docker build → prod smoke
+    needs: [quality, js, terraform]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    # shell: bash вмикає pipefail (без нього помилка ліворуч від | лишилася б непоміченою).
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    env:
+      IMAGE_PREFIX: ghcr.io/vitaliy070516/dwellio
+    steps:
+      - uses: actions/checkout@v4
+
+      # Та сама команда, що PROD_TAG у Makefile: deploy.sh робить `git checkout <тег>`.
+      # На pull request це SHA тимчасового merge-коміту — такий тег не публікується.
+      - name: Image tag (git SHA)
+        id: tag
+        run: echo "tag=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v4
+
+      # load: true — образ потрапляє в локальний Docker раннера, без реєстру.
+      - name: Build app
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: app
+          load: true
+          tags: ${{ env.IMAGE_PREFIX }}-app:${{ steps.tag.outputs.tag }}
+          build-args: APP_VERSION=${{ steps.tag.outputs.tag }}
+          cache-from: type=gha,scope=dwellio
+
+      # web будується поверх app, тож його кеш (mode=max) містить шари обох цілей — пишемо один раз.
+      - name: Build web
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: web
+          load: true
+          tags: ${{ env.IMAGE_PREFIX }}-web:${{ steps.tag.outputs.tag }}
+          build-args: APP_VERSION=${{ steps.tag.outputs.tag }}
+          cache-from: type=gha,scope=dwellio
+          cache-to: type=gha,scope=dwellio,mode=max
+
+      - name: Prod stack smoke (Fake AI)
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: DWELLIO_IMAGE_PREFIX="$IMAGE_PREFIX" scripts/ci-smoke.sh "$TAG"
+
+      # У publish передаються ті самі байти, що пройшли smoke, а не повторна збірка.
+      - name: Save images
+        if: github.event_name == 'push'
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: docker save "$IMAGE_PREFIX-app:$TAG" "$IMAGE_PREFIX-web:$TAG" | gzip -1 > images.tar.gz
+
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'push'
+        with:
+          name: images
+          path: images.tar.gz
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+
+  # Єдиний job із правом запису. Він не збирає й не запускає коду репозиторію чи сторонніх action —
+  # лише перекладає готові образи в GHCR. Токен одноразовий (GITHUB_TOKEN), PAT більше не потрібен.
+  publish:
+    name: Publish to GHCR
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Vitaliy070516/dwellio'
+    needs: images
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # shell: bash вмикає pipefail (без нього помилка ліворуч від | лишилася б непоміченою).
+    defaults:
+      run:
+        shell: bash
+    permissions:
+      packages: write
+    env:
+      IMAGE_PREFIX: ghcr.io/vitaliy070516/dwellio
+      TAG: ${{ needs.images.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: images
+
+      - name: Load images
+        run: gunzip -c images.tar.gz | docker load
+
+      - name: Log in to GHCR
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+
+      - name: Push
+        run: |
+          docker push "$IMAGE_PREFIX-app:$TAG"
+          docker push "$IMAGE_PREFIX-web:$TAG"
+          echo "Published \`$IMAGE_PREFIX-{app,web}:$TAG\`" >> "$GITHUB_STEP_SUMMARY"

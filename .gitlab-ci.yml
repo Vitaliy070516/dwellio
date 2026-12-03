@@ -1,4 +1,4 @@
-stages: [lint, analyse, test]
+stages: [lint, analyse, test, build]
 
 default:
   image: php:8.4-cli
@@ -85,3 +85,47 @@ js:
   script:
     - npm ci --cache .npm --prefer-offline --no-audit --no-fund
     - npm test
+
+# Прод-образи (паритет із job-ами images + publish у GitHub Actions): збірка після всіх зелених стадій.
+# main → push у registry GitLab, інші гілки → лише збірка; теги git не збираємо (образ цього SHA вже є з main).
+# Тег — ті самі 12 символів SHA, що в Makefile і GitHub (CI_COMMIT_SHORT_SHA не годиться: там 8).
+# Smoke прод-стеку тут не запускаємо: прод тягне образи з GHCR, а перевірку робить GitHub Actions.
+images:
+  stage: build
+  image: docker:29
+  services:
+    - name: docker:29-dind
+      alias: docker
+  cache: []
+  variables:
+    DOCKER_HOST: tcp://docker:2376
+    DOCKER_TLS_CERTDIR: /certs
+    DOCKER_TLS_VERIFY: '1'
+    DOCKER_CERT_PATH: /certs/client
+  rules:
+    - if: $CI_COMMIT_BRANCH
+  before_script:
+    - for i in $(seq 30); do docker info >/dev/null 2>&1 && break; sleep 1; done
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+    # Кеш у реєстрі вміє лише драйвер docker-container; з TLS-демоном йому потрібен іменований контекст.
+    - docker context create dind
+    - docker buildx create --name builder --use dind
+  script:
+    - |
+      set -eu
+      TAG=$(printf '%.12s' "$CI_COMMIT_SHA")
+      CACHE="$CI_REGISTRY_IMAGE/cache:buildx"
+      build() {
+        target="$1"; shift
+        docker buildx build --target "$target" --build-arg "APP_VERSION=$TAG" --cache-from "type=registry,ref=$CACHE" "$@" .
+      }
+      if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ]; then
+        # Спершу обидві цілі без push: падіння web не лишить у реєстрі самотній app. Другий прохід — із кешу builder-а.
+        build app --output type=cacheonly
+        build web --output type=cacheonly --cache-to "type=registry,ref=$CACHE,mode=max"
+        build app --push -t "$CI_REGISTRY_IMAGE/app:$TAG"
+        build web --push -t "$CI_REGISTRY_IMAGE/web:$TAG"
+      else
+        build app --output type=cacheonly
+        build web --output type=cacheonly
+      fi

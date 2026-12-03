@@ -103,3 +103,8 @@ FROM caddy:2-alpine AS web
 
 COPY docker/caddy/Caddyfile.prod /etc/caddy/Caddyfile
 COPY --from=app /var/www/html/public /var/www/html/public
+
+# Ті самі мітки, що в app: source прив'язує пакет у GHCR до репозиторію, revision — версія коду.
+ARG APP_VERSION=dev
+LABEL org.opencontainers.image.source="https://github.com/Vitaliy070516/dwellio" \
+      org.opencontainers.image.revision="${APP_VERSION}"

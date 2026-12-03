@@ -40,7 +40,9 @@ pass "HSTS, nosniff; без Server / X-Powered-By"
 # 3. Статика Vite віддається Caddy з довгим кешем.
 asset=$("${CURL[@]}" "$BASE/" | grep -oE '/build/assets/[^"]+\.css' | head -1)
 [ -n "$asset" ] || fail "на головній немає посилання на /build/assets/*.css"
-"${CURL[@]}" -D - -o /dev/null "$BASE$asset" | grep -qi 'cache-control: .*immutable' || fail "$asset без immutable-кешу"
+# Не `curl | grep -q`: grep виходить на першому збігу, curl ловить SIGPIPE, і з pipefail тест падав би випадково.
+asset_headers=$("${CURL[@]}" -D - -o /dev/null "$BASE$asset")
+grep -qi 'cache-control: .*immutable' <<<"$asset_headers" || fail "$asset без immutable-кешу"
 pass "статика $asset (immutable)"
 
 # 4. HTTP API Reverb назовні закритий.
