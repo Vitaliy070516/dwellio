@@ -3,7 +3,7 @@
 #   - бюджетні алерти рахунку (після destroy prod-у вони мають і далі стежити за грошима);
 #   - IAM-політика для Terraform (least privilege) і permissions boundary для ролей, які він створює.
 #
-# Запускається один раз і рідко змінюється, під адмінським профілем Identity Center (MFA).
+# Запускається один раз і рідко змінюється, під IAM-користувачем dwellio-admin (MFA).
 # State — локальний файл (у .gitignore): секретів у ньому немає (жодних access keys не створюємо),
 # а втрату можна відновити через `terraform import`. Див. docs/runbooks/aws-account-setup.md.
 

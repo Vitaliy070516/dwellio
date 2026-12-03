@@ -6,12 +6,14 @@
 
 ```
 root (MFA, лише білінг)
-  └─ IAM Identity Center
-       ├─ permission set DwellioAdmin      → лише terraform/bootstrap і аварії
-       └─ permission set DwellioTerraform  → щодня: terraform/envs/prod
+  └─ IAM-користувачі (пароль + MFA, без access keys, вхід через `aws login`)
+       ├─ dwellio-admin  → лише terraform/bootstrap і аварії
+       └─ dwellio-tf     → щодня: terraform/envs/prod
               └─ customer managed policy dwellio-terraform-deployer  (створює bootstrap)
                      └─ може створювати ролі лише з boundary dwellio-workload-boundary
 ```
+
+> **Не вмикай AWS Organizations, Control Tower та Identity Center.** [AWS переводить](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/free-tier-plans.html) акаунт на Free Plan на платний, якщо підключити його до Organizations, і [кредитами більше не можна користуватися](https://aws.amazon.com/free/terms/). Identity Center дає доступ до акаунта AWS лише разом з Organizations.
 
 ## 1. Реєстрація і root
 
@@ -23,34 +25,31 @@ root (MFA, лише білінг)
 
 Далі root використовуємо лише для білінгу й аварій.
 
-## 2. IAM Identity Center (замість IAM-користувачів з ключами)
+## 2. Користувач dwellio-admin
 
-Чому не IAM-користувач з access key: ключ живе вічно, лежить у `~/.aws/credentials` відкритим текстом і рано чи пізно потрапляє в git чи лог. SSO дає тимчасові облікові дані (1–12 год) після входу з MFA.
+Ключі доступу (access keys) не створюємо: вони діють, доки їх не видалити, і легко потрапляють у git. Натомість `aws login` дає тимчасовий доступ після звичайного входу з паролем і MFA.
 
-- [ ] Регіон консолі — `eu-central-1`. IAM Identity Center → **Enable** (organization instance).
-- [ ] Settings → Authentication → MFA: **Every time they sign in**, тип — authenticator apps / security keys.
-- [ ] Users → створити свого користувача (не root-пошту, можна `+aws`-аліас) і підтвердити запрошення.
-- [ ] Permission sets:
-  - `DwellioAdmin` — predefined `AdministratorAccess`, session duration 1 год. Тільки для bootstrap.
-  - `DwellioTerraform` — **поки не створюємо**: його політика з'явиться після кроку 6.
-- [ ] AWS accounts → свій акаунт → Assign users → користувач + `DwellioAdmin`.
-- [ ] Скопіювати **AWS access portal URL** (`https://d-xxxxxxxxxx.awsapps.com/start`).
+- [ ] Увійти як root → IAM → Users → Create user: `dwellio-admin`, увімкнути доступ до консолі (Console access), свій довгий пароль.
+- [ ] Права: політика `AdministratorAccess`. Вона вже дозволяє й `aws login`.
+- [ ] Security credentials користувача → увімкнути **MFA**.
+- [ ] Розділ Access keys залишити порожнім.
+- [ ] Записати 12-значний ID акаунта. Вийти з root і увійти як `dwellio-admin`: консоль має попросити код MFA.
 
-## 3. SSO-профілі на WSL2
+## 3. Вхід з WSL2
 
 AWS CLI і Terraform працюють у Docker, `~/.aws` монтується в контейнер, локально нічого не ставимо.
 
 ```bash
-make aws-sso-setup p=dwellio-admin
+make aws-login p=dwellio-admin
 ```
 
-Майстер запитає: session name `dwellio`, start URL з кроку 2, region `eu-central-1`, scopes — за замовчуванням. Відкрий у браузері Windows показане посилання, введи код, підтверди MFA, обери акаунт і роль `DwellioAdmin`, CLI region `eu-central-1`, output `json`.
+Команда покаже посилання. Відкрий його в браузері Windows, увійди як `dwellio-admin` з MFA, скопіюй код і встав у термінал. Увага: якщо в браузері вже відкрита сесія root, спершу вийди з неї.
 
 ```bash
 make aws-whoami p=dwellio-admin
 ```
 
-Очікувано: `"Arn": "arn:aws:sts::<account>:assumed-role/AWSReservedSSO_DwellioAdmin_.../<user>"`. Слово `root` у ARN = зупинитись і перевірити кроки 1–2.
+Очікувано: ARN закінчується на `user/dwellio-admin`. Слово `root` в ARN = зупинитись і увійти наново.
 
 ## 4. Ліміти витрат AI-провайдерів (запобіжник білінгу)
 
@@ -87,18 +86,23 @@ make tf-bootstrap-apply
 
 State bootstrap лежить локально в `terraform/bootstrap/terraform.tfstate` (у `.gitignore`). Секретів у ньому немає; якщо його втратити, ресурси повертаються через `terraform import`.
 
-## 6. Permission set DwellioTerraform
+## 6. Користувач dwellio-tf
 
-- [ ] IAM Identity Center → Permission sets → Create → Custom:
-  - Customer managed policies → `dwellio-terraform-deployer` (ім'я з `terraform output deployer_policy_name`; такі політики підключаються за іменем, тому вона має вже існувати в акаунті).
-  - Session duration — 4 год.
-- [ ] Assign: свій користувач + `DwellioTerraform`.
+- [ ] Під `dwellio-admin`: IAM → Users → Create user: `dwellio-tf`, Console access, окремий пароль.
+- [ ] Прикріпити рівно дві політики: `dwellio-terraform-deployer` (створив крок 5) і AWS-політику `SignInLocalDevelopmentAccess` (дозволяє лише `aws login`).
+- [ ] Увімкнути **MFA**. Access keys не створювати.
 
 ```bash
-make aws-sso-setup p=dwellio-tf
+make aws-login
 ```
 
-Той самий start URL, роль `DwellioTerraform`.
+Посилання відкривай у приватному вікні браузера, щоб не увійти як `dwellio-admin`.
+
+```bash
+make aws-whoami
+```
+
+Очікувано: ARN закінчується на `user/dwellio-tf`.
 
 ## 7. Перевірка least privilege і remote state
 
@@ -132,7 +136,7 @@ make tf-plan
 - [ ] Створення IAM-користувача під `dwellio-tf` → `AccessDenied`:
 
 ```bash
-docker run --rm -it -u $(id -u):$(id -g) -e HOME=/tmp -v ~/.aws:/tmp/.aws amazon/aws-cli:2.31.0 iam create-user --user-name probe --profile dwellio-tf
+docker run --rm -it -u $(id -u):$(id -g) -e HOME=/tmp -v ~/.aws:/tmp/.aws amazon/aws-cli:2.32.0 iam create-user --user-name probe --profile dwellio-tf
 ```
 
 - [ ] IAM Policy Simulator (консоль IAM → Policies → `dwellio-terraform-deployer` → Simulate), регіон `eu-central-1`. Очікувано **denied**:
@@ -151,12 +155,12 @@ docker run --rm -it -u $(id -u):$(id -g) -e HOME=/tmp -v ~/.aws:/tmp/.aws amazon
 1. змінити `user_data` наявного інстансу або запустити новий з роллю `dwellio-prod-instance` і скриптом, що відправить секрети назовні;
 2. `CreateRole` / `UpdateAssumeRolePolicy` з довірою до **чужого** акаунта. Boundary обмежує, *що* роль може, але не *кому* вона довіряє — і такий доступ переживе відкликання сесії deployer.
 
-У IAM немає умови на вміст trust policy, тож закрити це можна лише рівнем вище: SCP в AWS Organizations (`Deny iam:CreateRole/UpdateAssumeRolePolicy`, якщо principal не з організації) або алертом CloudTrail → EventBridge на ці виклики (тиждень 5). До того — захищаємо саму сесію deployer: SSO + MFA для людини, OIDC з прив'язкою до репозиторію й гілки для CI (День 17), короткі сесії.
+У IAM немає умови на вміст trust policy, тож закрити це можна лише рівнем вище: SCP в AWS Organizations (недоступно на Free Plan; `Deny iam:CreateRole/UpdateAssumeRolePolicy`, якщо principal не з організації) або алертом CloudTrail → EventBridge на ці виклики (тиждень 5). До того — захищаємо саму сесію deployer: `aws login` + MFA для людини, OIDC з прив'язкою до репозиторію й гілки для CI (День 17), короткі сесії.
 
 ## 8. Підсумковий чеклист (DoD Дня 15)
 
 - [ ] Root: MFA, без ключів, використовується лише для білінгу.
-- [ ] Вхід — тільки SSO з MFA; у `~/.aws/credentials` немає довгоживучих ключів (`ls ~/.aws` — лише `config` і `sso/`).
+- [ ] Вхід — тільки `aws login` з MFA; файлу `~/.aws/credentials` немає. AWS Organizations не ввімкнено.
 - [ ] Бюджети: $1 фактичних витрат + 50/80% плану витрати кредитів + прогноз 100%.
 - [ ] Remote state: бакет з versioning, SSE, TLS-only і `prevent_destroy`; `tf-init` проходить під `dwellio-tf`.
 - [ ] Spend limits в Anthropic Console і Voyage.
@@ -164,7 +168,8 @@ docker run --rm -it -u $(id -u):$(id -g) -e HOME=/tmp -v ~/.aws:/tmp/.aws amazon
 
 ## Як розповідати на співбесіді
 
-- **«Як ти даєш Terraform права в AWS?»** — Не адмінські і не через ключі. Людина входить через Identity Center з MFA і отримує тимчасові облікові дані. CI з Дня 17 отримує їх через OIDC. Політика deployer — allow-list рівно під ресурси стеку: ≈ 45 дій EC2 в одному регіоні, IAM і S3 лише за префіксом `dwellio-` і лише у своєму акаунті. Поверх — Deny на дорогі типи інстансів і дисків, а запобіжники рівня акаунта (публічні S3, snapshot, AMI) deployer змінити не може.
+- **«Як ти даєш Terraform права в AWS?»** — Не адмінські і не через ключі. Людина входить через `aws login` з MFA і отримує тимчасові облікові дані. CI з Дня 17 отримує їх через OIDC. Політика deployer — allow-list рівно під ресурси стеку: ≈ 45 дій EC2 в одному регіоні, IAM і S3 лише за префіксом `dwellio-` і лише у своєму акаунті. Поверх — Deny на дорогі типи інстансів і дисків, а запобіжники рівня акаунта (публічні S3, snapshot, AMI) deployer змінити не може.
+- **«Чому не Identity Center?»** — Для команди я взяв би його. Але він потребує AWS Organizations, а це переводить Free Plan на платний план. `aws login` так само дає тимчасові ключі без статичних access keys.
 - **«Чому permissions boundary?»** — Право `iam:CreateRole` без обмежень = ескалація до адміна: створюєш роль з `AdministratorAccess`, яка довіряє тобі, і береш її. Boundary — це стеля: deployer може створити роль лише з boundary, а сама роль ніколи не отримає більше, ніж у boundary. Зняти boundary заборонено явним Deny.
 - **«Чому бюджети не в prod-стеку?»** — Бо `terraform destroy` прибрав би і алерти. Друга пастка: бюджет за замовчуванням рахує витрати *після* кредитів, тобто $0, і з кредитами ніколи не спрацює. Тому два бюджети: net (гроші з картки) і gross (швидкість витрати кредитів).
 - **«Курка і яйце remote state?»** — Бакет для state створює окремий маленький стек з локальним state. Він рідко змінюється, а все інше зберігає state у цьому бакеті з нативним S3-lock (`use_lockfile`, Terraform ≥ 1.10, без DynamoDB).

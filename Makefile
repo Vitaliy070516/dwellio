@@ -2,7 +2,7 @@
 SAIL := ./vendor/bin/sail
 
 .DEFAULT_GOAL := help
-.PHONY: help up up-ollama up-obs up-workers up-all down test stan pint pint-check artisan shell composer check test-js queue-setup worker worker-generation workers-restart reverb-logs build reindex ai-usage search-eval search-stats openapi openapi-check demo-up demo-url demo-check demo-down tf-fmt tf-validate aws-sso-setup aws-login aws-whoami tf-bootstrap-plan tf-bootstrap-apply tf-init tf-plan tf-apply tf-destroy prod-build prod-up prod-migrate prod-seed prod-down prod-ps prod-logs prod-stats prod-smoke prod-push
+.PHONY: help up up-ollama up-obs up-workers up-all down test stan pint pint-check artisan shell composer check test-js queue-setup worker worker-generation workers-restart reverb-logs build reindex ai-usage search-eval search-stats openapi openapi-check demo-up demo-url demo-check demo-down tf-fmt tf-validate aws-login aws-whoami tf-bootstrap-plan tf-bootstrap-apply tf-init tf-plan tf-apply tf-destroy prod-build prod-up prod-migrate prod-seed prod-down prod-ps prod-logs prod-stats prod-smoke prod-push
 
 help: ## Список команд
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-12s\033[0m %s\n",$$1,$$2}'
@@ -128,23 +128,26 @@ tf-validate: ## terraform fmt -check + init -backend=false + validate (bootstrap
 		$(TF) -chdir=/tf/$$s validate || exit 1; \
 	done
 
-# AWS — профілі IAM Identity Center (SSO) у ~/.aws: короткоживучі токени замість access keys.
+# AWS — два IAM-користувачі з MFA й без access keys. `aws login` дає тимчасові ключі (сесія до 12 год).
 # dwellio-admin — лише для bootstrap; dwellio-tf — щоденний least privilege (docs/runbooks/aws-account-setup.md).
+# Не Identity Center: доступ до акаунта через нього потребує AWS Organizations, а вона переводить Free Plan на платний.
 AWS_PROFILE_ADMIN ?= dwellio-admin
 AWS_PROFILE_TF    ?= dwellio-tf
+AWS_LOGIN_REGION  ?= eu-central-1
 p ?= $(AWS_PROFILE_TF)
 AWS_DOCKER = docker run --rm -it -u $$(id -u):$$(id -g) -e HOME=/tmp -v $(HOME)/.aws:/tmp/.aws
-AWS_CLI = $(AWS_DOCKER) amazon/aws-cli:2.31.0
-TF_AWS = $(AWS_DOCKER) -e AWS_PROFILE=$(1) -v $(CURDIR)/terraform:/tf $(TF_IMAGE) -chdir=/tf/$(2)
+AWS_IMAGE = amazon/aws-cli:2.32.0
+AWS_CLI = $(AWS_DOCKER) $(AWS_IMAGE)
+# В образі Terraform немає AWS CLI: ключі дістає CLI, а Terraform отримує їх через env (не в аргументах і не на диску).
+# Без -t: TTY додав би зайвий \r у значення. Terraform не оновить ключі сам — довгий apply може не вкластися в їхній строк.
+AWS_EXPORT = creds=$$(docker run --rm -u $$(id -u):$$(id -g) -e HOME=/tmp -v $(HOME)/.aws:/tmp/.aws $(AWS_IMAGE) configure export-credentials --profile $(1) --format env) || { echo "Спершу увійдіть: make aws-login p=$(1)" >&2; exit 1; }; eval "$$creds"
+TF_AWS = @$(call AWS_EXPORT,$(1)); docker run --rm -it -u $$(id -u):$$(id -g) -e HOME=/tmp -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -v $(CURDIR)/terraform:/tf $(TF_IMAGE) -chdir=/tf/$(2)
 
 $(HOME)/.aws:
 	mkdir -p $@
 
-aws-sso-setup: $(HOME)/.aws ## Створити SSO-профіль інтерактивно: make aws-sso-setup p=dwellio-tf
-	$(AWS_CLI) configure sso --profile $(p) --use-device-code
-
-aws-login: $(HOME)/.aws ## Увійти через SSO (device code + MFA): make aws-login [p=dwellio-admin]
-	$(AWS_CLI) sso login --profile $(p) --use-device-code
+aws-login: $(HOME)/.aws ## Увійти в AWS (посилання + код, MFA): make aws-login [p=dwellio-admin]
+	$(AWS_CLI) login --remote --profile $(p) --region $(AWS_LOGIN_REGION)
 
 aws-whoami: ## Під ким я зараз в AWS: make aws-whoami [p=dwellio-admin]
 	$(AWS_CLI) sts get-caller-identity --profile $(p)

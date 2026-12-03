@@ -192,7 +192,7 @@ dwellio/
 
 **Чеклист безпечного старту в AWS (тиждень 3–4, новий акаунт на Free Plan)** — розгорнуто в `docs/runbooks/aws-account-setup.md` (День 15)
 1. Реєстрація на Free Plan; root — лише для білінгу, одразу MFA.
-2. IAM Identity Center або IAM-користувач із least privilege для Terraform; жодних access keys у root.
+2. IAM-користувач із least privilege для Terraform; жодних access keys у root.
 3. AWS Budgets: алерт на витрату кредитів (поріг $1 фактичних витрат + алерти на 50/80% кредитів).
 4. Remote state Terraform у S3 з шифруванням і versioning.
 5. `terraform destroy` після демо, щоб кредитів вистачило на всі 6 місяців.
@@ -363,13 +363,13 @@ dwellio/
 > Принцип FinOps тижня: інстанс живе лише тоді, коли з ним працюємо (`terraform apply` → робота/демо → `stop` або `destroy`), щоб кредитів вистачило на 6 місяців.
 
 **День 15 — акаунт AWS і ADR-006**
-- Чеклист безпечного старту (розділ 4): root + MFA лише для білінгу, IAM Identity Center / IAM-користувач з least privilege для Terraform, AWS Budgets ($1 фактичних витрат, 50/80% кредитів).
+- Чеклист безпечного старту (розділ 4): root + MFA лише для білінгу, IAM-користувач з least privilege для Terraform, AWS Budgets ($1 фактичних витрат, 50/80% кредитів).
 - Bootstrap remote state: S3-бакет з versioning і шифруванням (окремим кроком, поза основним стеком), `backend.hcl` із `backend.hcl.example`.
 - **ADR-006:** `t3.micro` (1 ГБ) + swap проти `t3.small` (2 ГБ) на кредитах. Порахувати RAM процесів (php-fpm, Reverb, 2 воркери, PostgreSQL, Redis, RabbitMQ) і вирішити, що з observability живе на інстансі, а що — лише локально.
 - Ліміти витрат у консолях Anthropic і Voyage (запобіжник білінгу поверх $-стелі застосунку).
 
 *Як реалізовано (2026-11-26):*
-- **Ручну частину оформлено ранбуком** `docs/runbooks/aws-account-setup.md` (кроки 1–4, 6, 8: Free Plan, root + MFA без ключів, IAM Identity Center з MFA при кожному вході, permission sets `DwellioAdmin` / `DwellioTerraform`, spend limits в Anthropic / Voyage). Кроки консолі не автоматизуємо: це корінь довіри для самого Terraform. Сам акаунт створюєш ти за ранбуком; код до нього готовий і пройшов `validate`.
+- **Ручну частину оформлено ранбуком** `docs/runbooks/aws-account-setup.md` (кроки 1–4, 6, 8: Free Plan, root + MFA без ключів, IAM-користувачі `dwellio-admin` / `dwellio-tf` з MFA й без access keys, spend limits в Anthropic / Voyage). Кроки консолі не автоматизуємо: це корінь довіри для самого Terraform. Сам акаунт створюєш ти за ранбуком; код до нього готовий і пройшов `validate`.
 - **`terraform/bootstrap`** — окремий стек із локальним state (секретів у ньому немає), який переживає `destroy` проду:
   - state-бакет `dwellio-tfstate-{account_id}` (ім'я детерміноване з ID акаунта — без `CHANGE-ME`): versioning, SSE-S3, public access block, TLS-only, lifecycle на старі версії (10 останніх / 90 днів), `prevent_destroy`;
   - **два бюджети замість одного.** Знахідка: бюджет за замовчуванням рахує витрати *після* кредитів, тобто на Free Plan показує $0 і ніколи не спрацює. Тому `dwellio-net-spend` ($1, `include_credit = true` — гроші з картки) і `dwellio-credit-burn` ($15/міс, `include_credit = false` — швидкість витрати кредитів; 50/80% факт + 100% прогноз). Бюджет із `envs/prod` перенесено сюди: `terraform destroy` вимикав би алерти разом із сервером;
@@ -377,7 +377,7 @@ dwellio/
   - **запобіжники акаунта** (`account_guardrails.tf`): S3 Block Public Access на весь акаунт, заборона публічних snapshot EBS і AMI. Deployer не має прав їх змінити;
   - **permissions boundary** `dwellio-workload-boundary`: `CreateRole` дозволено лише з ним, `DeleteRolePermissionsBoundary` — явний Deny. Стеля для ролей: агент SSM, `ssm:GetParameter*` лише `/dwellio/*` (День 18), `kms:Decrypt` лише через SSM, `s3:PutObject` у бекапи (День 20).
 - **`envs/prod`:** `allowed_account_ids` в обох стеках (apply не в той акаунт неможливий), роль інстансу з boundary, `backup_bucket_name` з validation на префікс `dwellio-backups-`, `instance_type = t3.small`, swap 1 ГБ (ADR-006). `backend.hcl.example` / `terraform.tfvars.example` оновлено.
-- **Makefile:** `aws-sso-setup`, `aws-login`, `aws-whoami` (AWS CLI в Docker, `~/.aws` монтується, device code flow — браузер Windows), `tf-bootstrap-plan/apply`, `tf-init`, `tf-plan` → `tf-apply` (застосовується саме збережений план), `tf-destroy`. `tf-validate` перевіряє обидва стеки; у GitHub Actions — matrix `bootstrap` / `envs/prod`, у GitLab — цикл.
+- **Makefile:** `aws-login`, `aws-whoami` (AWS CLI в Docker, `~/.aws` монтується, `aws login --remote` — браузер Windows), `tf-bootstrap-plan/apply`, `tf-init`, `tf-plan` → `tf-apply` (застосовується саме збережений план), `tf-destroy`. `tf-validate` перевіряє обидва стеки; у GitHub Actions — matrix `bootstrap` / `envs/prod`, у GitLab — цикл.
 - **ADR-006 — `t3.small` + swap 1 ГБ.** Виміряли RAM: застосунок ≈ 600 МБ у простої на dev-образах, прогноз піку з ОС ≈ 1.2 ГБ. Тобто `t3.micro` (≈ 900 МБ доступно) не вміщує навіть сам застосунок, а swap на EBS б'є по p95. Різниця ≈ $0.012/год ≈ $9 за 6 міс у режимі «4 год/день». На сервері — полегшена observability (Prometheus/Loki з retention 72 год, Grafana, стеля ≈ 384 МБ); довга історія й експерименти — лише локально. Звідси ж параметри для Дня 16: php-fpm `max_children = 4`, Postgres `max_connections = 30`, RabbitMQ watermark 200 МБ, Redis `noeviction` (LRU тихо витіснив би лічильники бюджету й rate limit).
   - *Як розповідати на співбесіді:* «Я не вгадував розмір інстансу, а виміряв RSS процесів і порахував бюджет пам'яті. І знаю, коли рішення переглянути: > 80% RAM або swap-in під навантаженням».
 
@@ -394,11 +394,16 @@ dwellio/
 - **Нестабільний `QueryCountTest` (filters-only):** фабрика випадково ставить `pets_allowed`/`rooms`; якщо жодна з двох перших квартир не проходила фільтр, гідрації не було (1 запит замість 2). Фікс: явні атрибути + `assertJsonCount(2/12)`, щоб тест рахував запити саме на непорожньому результаті.
   - *Урок:* «у мене локально зелене» — не доказ. CI — єдине чисте середовище; артефакти збірки й випадкові фабрики — два типові джерела розбіжностей.
 
+*Виправлення (2026-12-02): `aws login` замість Identity Center*
+- Перша версія ранбука вмикала Identity Center. Доступ до акаунта через нього потребує AWS Organizations, а підключення до Organizations переводить Free Plan на платний і забирає кредити. Тепер — два IAM-користувачі з MFA і `aws login` (тимчасові ключі, без access keys).
+- Підтримку `aws login` у Terraform не підтверджено, тому ключі дістає AWS CLI (`export-credentials`), а Makefile передає їх у контейнер Terraform через env. Terraform їх не оновлює: довгий `apply` може не вкластися в строк їх дії.
+- Не перевірено на справжньому акаунті: сам вхід і доступ до IAM API з ключами `aws login` (потрібен для bootstrap). MFA вимагає консоль під час входу; політика на рівні IAM її не перевіряє.
+
 *Known issues Дня 15:*
 - Allow-list EC2 зібрано з коду модулів, а не з CloudTrail: перший `plan`/`apply` може впасти з `AccessDenied` на якусь `Describe`/`Get`-дію провайдера — додати саме її (тиждень 5: звірити з `iamlive`).
 - Deployer видаляє об'єкти й версії в бакеті бекапів (потрібно для `force_destroy` демо-середовища). Для справжнього проду — `force_destroy = false` і Object Lock.
 - Deployer ≈ власник секретів проду (M3 вище); SCP недоступні без AWS Organizations.
-- Розмір deployer-політики — 5 334 з 6 144 символів (minified JSON, виміряно офлайн-планом). Розширення на Дні 17 (OIDC, роль CI) не влізе → винести IAM-частину в окрему `dwellio-terraform-deployer-iam` (до permission set і ролі можна прикріпити кілька політик).
+- Розмір deployer-політики — 5 334 з 6 144 символів (minified JSON, виміряно офлайн-планом). Розширення на Дні 17 (OIDC, роль CI) не влізе → винести IAM-частину в окрему `dwellio-terraform-deployer-iam` (до користувача і ролі можна прикріпити кілька політик).
 - Прогноз пам'яті для проду розрахунковий (dev-образи, простій). Звірити з `docker stats` на EC2 (День 16).
 - Ціни EC2 взято з агрегаторів, а не з AWS Price List. Звірити в Pricing Calculator перед першим `apply`.
 - Spend limit Voyage не перевірено (чи є він узагалі) — ранбук велить перевірити в dashboard.
@@ -435,8 +440,8 @@ dwellio/
 *Що залишилось зробити вручну (потрібен акаунт AWS):* `git push` → `make prod-build prod-push` (GHCR, пакети — Public) → `make tf-init tf-plan tf-apply` → Session Manager → `init-env-prod.sh` + `deploy.sh` → `make prod-smoke PROD_URL=https://<app_domain>` → `docker stats` на EC2. Покроково — `docs/runbooks/first-deploy.md`.
 
 *Known issues Дня 16:*
-- **Перший деплой ще не виконано на AWS:** акаунт / SSO-профілі на цій машині не налаштовані (у `~/.aws` немає профілів, bootstrap не застосовано). Усе, крім `apply` і деплою, перевірено локально.
-- Людський shell на проді — під `DwellioAdmin` (у `DwellioTerraform` немає `ssm:StartSession`, а deployer-політика близька до ліміту 6 144 символи). Свідомо: з Дня 17 деплоїть CI через SSM Run Command.
+- **Перший деплой ще не виконано на AWS:** акаунт / AWS-профілі на цій машині не налаштовані (у `~/.aws` немає профілів, bootstrap не застосовано). Усе, крім `apply` і деплою, перевірено локально.
+- Людський shell на проді — під `dwellio-admin` (у `dwellio-tf` немає `ssm:StartSession`, а deployer-політика близька до ліміту 6 144 символи). Свідомо: з Дня 17 деплоїть CI через SSM Run Command.
 - Образи пушаться з ноутбука PAT-токеном (`write:packages`, 7 днів) — до Дня 17 (GHCR з `GITHUB_TOKEN` у CI).
 - `user_data` тягне `docker-compose` `latest` з GitHub: невідтворювано. Закріпити версію (або пакет із репозиторію AL2023) разом з AMI на Дні 18.
 - Секрети в `.env.prod` на диску сервера (600, root) — до Дня 18 (SSM Parameter Store). Пароль Redis видно в `ps` усередині контейнера (`--requirepass`); прибирається конфіг-файлом із секретом на Дні 18.

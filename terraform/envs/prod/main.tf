@@ -5,7 +5,7 @@
 provider "aws" {
   region = var.region
 
-  # Запобіжник від apply не в той акаунт (кілька профілів SSO на одній машині).
+  # Запобіжник від apply не в той акаунт (кілька профілів AWS на одній машині).
   allowed_account_ids = [var.aws_account_id]
 
   default_tags {

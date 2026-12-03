@@ -1,4 +1,4 @@
-# Права для Terraform prod-стеку (людина через IAM Identity Center сьогодні, CI через OIDC з Дня 17).
+# Права для Terraform prod-стеку (людина через IAM-користувача dwellio-tf сьогодні, CI через OIDC з Дня 17).
 #
 # Два шари:
 #   1. deployer — що Terraform може робити. Точний перелік дій під ресурси стеку (allow-list), а не
@@ -324,7 +324,7 @@ data "aws_iam_policy_document" "deployer" {
 
 resource "aws_iam_policy" "deployer" {
   name        = "dwellio-terraform-deployer"
-  description = "Least privilege for terraform/envs/prod (Identity Center permission set and, from Day 17, the CI OIDC role)"
+  description = "Least privilege for terraform/envs/prod (IAM user dwellio-tf and, from Day 17, the CI OIDC role)"
   policy      = data.aws_iam_policy_document.deployer.json
 }
 

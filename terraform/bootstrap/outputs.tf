@@ -4,7 +4,7 @@ output "state_bucket" {
 }
 
 output "deployer_policy_name" {
-  description = "Customer managed policy для permission set DwellioTerraform в IAM Identity Center"
+  description = "Політика, яку вручну прикріплюємо до IAM-користувача dwellio-tf"
   value       = aws_iam_policy.deployer.name
 }
 
