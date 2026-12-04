@@ -40,3 +40,6 @@ crash.log
 !*.tfvars.example
 backend.hcl
 *.tfplan
+
+# Дампи PostgreSQL (scripts/backup.sh, День 20): усі дані бази — ніколи в git і в образ.
+/backups/

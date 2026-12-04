@@ -1,0 +1,13 @@
+# Щодня ≈ 03:30–03:45 за Києвом (01:30 UTC + випадкова затримка): найменше трафіку.
+[Unit]
+Description=Dwellio: daily pg_dump to S3
+
+[Timer]
+OnCalendar=*-*-* 01:30:00 UTC
+RandomizedDelaySec=15min
+# Інстанс живе лише під час роботи (FinOps): якщо о 01:30 він був зупинений, бекап запуститься одразу
+# після старту, а не через добу. Без цього RPO для «вимкнутого на ніч» сервера був би необмежений.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

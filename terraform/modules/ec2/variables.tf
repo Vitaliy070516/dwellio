@@ -45,6 +45,16 @@ variable "repo_url" {
   default     = "https://github.com/Vitaliy070516/dwellio.git"
 }
 
+variable "backup_bucket" {
+  description = "Бакет для pg_dump: user_data пише його в /etc/dwellio/backup.env для systemd-юніта бекапу (День 20)"
+  type        = string
+}
+
+variable "backup_prefix" {
+  description = "Префікс об'єктів pg_dump у бакеті (на нього ж обмежено s3:PutObject ролі інстансу)"
+  type        = string
+}
+
 variable "swap_gb" {
   description = "Розмір swap-файлу, 0 — без swap. Страховка від OOM на піках, а не запас RAM (ADR-006)"
   type        = number

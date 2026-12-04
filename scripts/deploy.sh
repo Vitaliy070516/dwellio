@@ -39,6 +39,18 @@ echo "==> migrations + RabbitMQ topology"
 echo "==> app"
 "${compose[@]}" up -d --wait --remove-orphans
 
+# Бекап (День 20): юніти лежать у репозиторії, тож кожен деплой приводить таймер у відповідність до версії.
+# Ідемпотентно: install перезаписує файли, enable --now для вже ввімкненого таймера нічого не робить.
+echo "==> backup timer"
+if [ -d /run/systemd/system ]; then
+    install -m 0644 deploy/systemd/dwellio-backup.service deploy/systemd/dwellio-backup.timer /etc/systemd/system/
+    systemctl daemon-reload
+    systemctl enable --now dwellio-backup.timer
+    [ -f /etc/dwellio/backup.env ] || echo "WARNING: /etc/dwellio/backup.env missing — backups will fail (see docs/runbooks/backup-restore.md)" >&2
+else
+    echo "no systemd — skipped"
+fi
+
 # Диск gp3 20 ГБ: прибираємо невикористовувані образи, старші за тиждень. Для відкату на старіший SHA
 # образ просто стягнеться з GHCR знову — реєстр, а не диск сервера, є сховищем версій.
 docker image prune -af --filter "until=168h" >/dev/null

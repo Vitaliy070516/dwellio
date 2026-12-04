@@ -2,7 +2,7 @@
 SAIL := ./vendor/bin/sail
 
 .DEFAULT_GOAL := help
-.PHONY: help up up-ollama up-obs up-workers up-all down test stan pint pint-check artisan shell composer check test-js queue-setup worker worker-generation workers-restart reverb-logs build reindex ai-usage search-eval search-stats openapi openapi-check demo-up demo-url demo-check demo-down tf-fmt tf-validate aws-login aws-whoami tf-bootstrap-plan tf-bootstrap-apply tf-init tf-plan tf-apply tf-destroy prod-build prod-up prod-migrate prod-seed prod-down prod-ps prod-logs prod-stats prod-smoke prod-push obs-check
+.PHONY: help up up-ollama up-obs up-workers up-all down test stan pint pint-check artisan shell composer check test-js queue-setup worker worker-generation workers-restart reverb-logs build reindex ai-usage search-eval search-stats openapi openapi-check demo-up demo-url demo-check demo-down tf-fmt tf-validate aws-login aws-whoami tf-bootstrap-plan tf-bootstrap-apply tf-init tf-plan tf-apply tf-destroy prod-build prod-up prod-migrate prod-seed prod-down prod-ps prod-logs prod-stats prod-smoke prod-push prod-backup restore-drill prod-restore backup-list restore-drill-s3 obs-check
 
 help: ## Список команд
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-12s\033[0m %s\n",$$1,$$2}'
@@ -184,6 +184,7 @@ prod-build: ## Зібрати образи app і web з тегом git SHA (mul
 	@docker images --format '{{.Repository}}:{{.Tag}}  {{.Size}}' | grep -E -- '-(app|web):$(PROD_TAG)'
 
 prod-up: ## Підняти прод-стек і дочекатися healthcheck-ів (міграції — make prod-migrate)
+	@mkdir -p backups/metrics # bind-mount для Alloy: інакше Docker створить каталог від root
 	$(PROD_COMPOSE) up -d --wait
 
 prod-migrate: ## Міграції + топологія RabbitMQ (DLQ) разовим контейнером
@@ -211,6 +212,36 @@ prod-push: ## Запушити образи в GHCR (потрібен docker log
 
 prod-down: ## Зупинити прод-стек (томи з даними лишаються)
 	$(PROD_COMPOSE) down
+
+# ---- Бекапи (День 20): той самий scripts/backup.sh, що на сервері під systemd timer; тут — без S3 ----
+prod-backup: ## pg_dump локального прод-стеку в backups/ (зі снапшотом і маніфестом), без S3
+	COMPOSE_PROJECT=dwellio-prod BACKUP_LOCAL_ONLY=1 scripts/backup.sh
+
+LAST_DUMP = $$(ls -1t backups/dwellio-*.dump | head -1)
+restore-drill: ## Restore drill в одноразовій базі: make restore-drill [f=backups/dwellio-….dump] (за замовчуванням — останній)
+	scripts/restore-drill.sh $(or $(f),$(LAST_DUMP))
+
+prod-restore: ## Перезаписує базу локального прод-стеку дампом (репетиція аварії): make prod-restore [f=…]
+	COMPOSE_PROJECT=dwellio-prod scripts/restore-prod.sh $(or $(f),$(LAST_DUMP))
+
+# Ім'я бакета — з terraform.tfvars (state читати не треба). Інстанс не може читати бакет (лише PutObject),
+# deployer dwellio-tf — теж (лише ListBucket): дамп завантажує dwellio-admin — аварійний профіль.
+# Ключ: make backup-list → make restore-drill-s3 key=pg_dump/2026/12/04/dwellio-….dump
+BACKUP_BUCKET ?= $(shell sed -n 's/^backup_bucket_name *= *"\(.*\)"/\1/p' terraform/envs/prod/terraform.tfvars 2>/dev/null)
+NEED_BUCKET = @test -n "$(BACKUP_BUCKET)" || { echo "BACKUP_BUCKET unknown: no terraform/envs/prod/terraform.tfvars (or pass BACKUP_BUCKET=…)" >&2; exit 1; }
+
+backup-list: ## Бекапи в S3 (профіль dwellio-tf: лише перелік): make backup-list
+	$(NEED_BUCKET)
+	$(AWS_CLI) s3 ls --recursive --profile $(p) s3://$(BACKUP_BUCKET)/pg_dump/
+
+restore-drill-s3: p = $(AWS_PROFILE_ADMIN)
+restore-drill-s3: ## Завантажити дамп і маніфест з S3 у backups/s3/ і прогнати drill: make restore-drill-s3 key=…
+	$(NEED_BUCKET)
+	@test -n "$(key)" || { echo "usage: make restore-drill-s3 key=pg_dump/YYYY/MM/DD/dwellio-….dump" >&2; exit 1; }
+	@mkdir -p backups/s3 && chmod 700 backups
+	time $(AWS_DOCKER) -v $(CURDIR)/backups/s3:/out $(AWS_IMAGE) s3 cp --profile $(p) s3://$(BACKUP_BUCKET)/$(key) /out/
+	$(AWS_DOCKER) -v $(CURDIR)/backups/s3:/out $(AWS_IMAGE) s3 cp --profile $(p) s3://$(BACKUP_BUCKET)/$(key:.dump=.manifest.json) /out/
+	scripts/restore-drill.sh backups/s3/$(notdir $(key))
 
 build: ## Зібрати фронтенд (Vite)
 	$(SAIL) npm run build

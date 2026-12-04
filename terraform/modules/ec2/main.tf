@@ -5,6 +5,8 @@ data "aws_ssm_parameter" "al2023" {
   name = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
 }
 
+data "aws_region" "current" {}
+
 resource "aws_instance" "app" {
   ami                    = data.aws_ssm_parameter.al2023.value
   instance_type          = var.instance_type
@@ -32,8 +34,11 @@ resource "aws_instance" "app" {
   }
 
   user_data = templatefile("${path.module}/user_data.sh.tftpl", {
-    swap_gb  = var.swap_gb
-    repo_url = var.repo_url
+    swap_gb       = var.swap_gb
+    repo_url      = var.repo_url
+    backup_bucket = var.backup_bucket
+    backup_prefix = var.backup_prefix
+    region        = data.aws_region.current.region
   })
   user_data_replace_on_change = true
 

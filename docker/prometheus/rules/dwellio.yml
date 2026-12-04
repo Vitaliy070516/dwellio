@@ -63,6 +63,40 @@ groups:
           summary: 'No worker has polled queue {{ $labels.queue }} for 10 minutes'
           description: 'Worker container is down or stuck. Check `docker compose ps` and worker logs.'
 
+  # Бекапи (День 20). Метрики пише scripts/backup.sh (systemd timer), Prometheus бере їх через Alloy.
+  - name: dwellio-backups
+    rules:
+      # Останній запуск упав (немає контейнера pgsql, битий дамп, S3 відмовив, немає /etc/dwellio/backup.env).
+      # Без `for`: таймер раз на добу, наступна спроба — лише завтра.
+      - alert: DwellioBackupFailed
+        expr: dwellio_backup_last_run_success == 0
+        labels:
+          severity: critical
+        annotations:
+          summary: 'Last pg_dump backup run failed'
+          description: 'journalctl -u dwellio-backup -n 100 on the instance; rerun with systemctl start dwellio-backup.service.'
+
+      # Успішного бекапу немає понад 26 год (добовий таймер + запас) — таймер вимкнений або скрипт не стартує.
+      # for 15m: після старту зупиненого на ніч інстансу Persistent=true доганяє пропущений бекап за кілька хвилин.
+      - alert: DwellioBackupStale
+        expr: time() - dwellio_backup_last_success_timestamp_seconds > 26 * 3600
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'Last successful backup was {{ $value | humanizeDuration }} ago'
+          description: 'RPO target is 24h. Check systemctl list-timers dwellio-backup.timer and the backup logs.'
+
+      # Метрик бекапу немає зовсім (свіжий сервер, таймер так і не відпрацював). `up == 1 unless` замість absent():
+      # без job="backup" (dev-стек) правило мовчить, а absent() горіло б там завжди.
+      - alert: DwellioBackupNeverRan
+        expr: up{job="backup"} == 1 unless on (job) dwellio_backup_last_success_timestamp_seconds
+        for: 26h
+        labels:
+          severity: warning
+        annotations:
+          summary: 'No successful backup recorded since the backup metrics target appeared'
+
   - name: dwellio-platform
     rules:
       # 5xx за даними Caddy (бачить і 502/504, коли php-fpm не відповів). Мінімум 0.05 RPS (3 запити/хв):

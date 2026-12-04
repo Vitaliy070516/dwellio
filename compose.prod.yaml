@@ -339,6 +339,9 @@ services:
         volumes:
             - './docker/alloy/config.alloy:/etc/alloy/config.alloy:ro'
             - 'alloy-data:/var/lib/alloy/data'
+            # Метрики бекапу (День 20): scripts/backup.sh на хості пише textfile, Alloy віддає його Prometheus.
+            # Лише читання; каталог створює backup.sh (або make prod-up), інакше Docker створив би його від root.
+            - '${DWELLIO_BACKUP_METRICS_DIR:-./backups/metrics}:/var/lib/dwellio-backup-metrics:ro'
         networks:
             - obs
             - docker-api

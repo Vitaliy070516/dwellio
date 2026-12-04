@@ -57,6 +57,14 @@ echo "==> seed"
 echo "==> smoke"
 scripts/smoke.sh https://localhost:8443
 
+# Restore drill на кожному прогоні (День 20): бекап, який ніхто не відновлював, — лише надія. Тут дамп
+# знято з живого стеку після smoke (є квартири, ембединги, оголошення) і відновлено в одноразову базу;
+# зміна схеми, що ламає pg_restore (розширення, індекс), впаде в CI, а не в день аварії. S3 — ні (без ключів).
+echo "==> backup + restore drill"
+COMPOSE_PROJECT=dwellio-ci BACKUP_LOCAL_ONLY=1 BACKUP_DIR=backups/ci scripts/backup.sh
+# shellcheck disable=SC2012 # імена генерує backup.sh, ls -t — найновіший
+scripts/restore-drill.sh "$(ls -1t backups/ci/dwellio-*.dump | head -1)"
+
 # М'яка зупинка: 0 = процес сам відреагував на свій сигнал (SIGQUIT у fpm, SIGTERM у Reverb і воркерів).
 # 137 = Docker добив SIGKILL-ом після stop_grace_period, 131 = аварійна смерть від SIGQUIT (знахідка Дня 16).
 echo "==> graceful stop"

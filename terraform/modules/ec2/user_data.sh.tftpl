@@ -28,3 +28,13 @@ fi
 if [ ! -d /opt/dwellio/.git ]; then
   git clone --quiet ${repo_url} /opt/dwellio
 fi
+
+# Куди бекапити (День 20): читає systemd-юніт dwellio-backup.service. Секретів тут немає — облікові дані
+# для S3 видає роль інстансу через IMDSv2 (лише s3:PutObject у префікс). Юніти встановлює scripts/deploy.sh.
+mkdir -p /etc/dwellio
+cat > /etc/dwellio/backup.env <<'ENV'
+BACKUP_BUCKET=${backup_bucket}
+BACKUP_PREFIX=${backup_prefix}
+AWS_REGION=${region}
+ENV
+chmod 644 /etc/dwellio/backup.env

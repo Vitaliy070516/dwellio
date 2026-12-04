@@ -144,3 +144,70 @@ tests:
           - exp_labels: { severity: warning, job: redis, instance: 'redis-exporter:9121' }
             exp_annotations:
               summary: 'Prometheus cannot scrape redis (redis-exporter:9121)'
+
+  # Бекап: невдалий запуск → критичний алерт одразу; успіх його гасить.
+  - interval: 1m
+    input_series:
+      - series: 'dwellio_backup_last_run_success{job="backup"}'
+        values: '1 1 0 0 1'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: DwellioBackupFailed
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: DwellioBackupFailed
+        exp_alerts:
+          - exp_labels: { severity: critical, job: backup }
+            exp_annotations:
+              summary: 'Last pg_dump backup run failed'
+              description: 'journalctl -u dwellio-backup -n 100 on the instance; rerun with systemctl start dwellio-backup.service.'
+      - eval_time: 4m
+        alertname: DwellioBackupFailed
+        exp_alerts: []
+
+  # Останній успіх — у момент 0 (time() = 0 на старті тесту). 26 год без нового бекапу ще ок,
+  # далі 15 хв `for` — і алерт.
+  - interval: 5m
+    input_series:
+      - series: 'dwellio_backup_last_success_timestamp_seconds{job="backup"}'
+        values: '0x400'
+    alert_rule_test:
+      - eval_time: 26h
+        alertname: DwellioBackupStale
+        exp_alerts: []
+      - eval_time: 26h20m
+        alertname: DwellioBackupStale
+        exp_alerts:
+          - exp_labels: { severity: critical, job: backup }
+            exp_annotations:
+              summary: 'Last successful backup was 1d 2h 20m 0s ago'
+              description: 'RPO target is 24h. Check systemctl list-timers dwellio-backup.timer and the backup logs.'
+
+  # Свіжий бекап щодоби (значення = час успіху) — Stale не горить.
+  # Інтервал 5m, а не 1h: між точками далі за 5 хв ряд «зникає» (lookback), і тест пройшов би на порожнечі.
+  - interval: 5m
+    input_series:
+      - series: 'dwellio_backup_last_success_timestamp_seconds{job="backup"}'
+        values: '0x287 86400x287 172800x200'
+    alert_rule_test:
+      - eval_time: 58h
+        alertname: DwellioBackupStale
+        exp_alerts: []
+
+  # Ціль backup є, а метрики успіху немає ніколи → через 26 год попередження. На dev (без job="backup") — тиша.
+  - interval: 5m
+    input_series:
+      - series: 'up{job="backup", instance="alloy:12345"}'
+        values: '1x400'
+      - series: 'up{job="app", instance="web:9180"}'
+        values: '1x400'
+    alert_rule_test:
+      - eval_time: 25h
+        alertname: DwellioBackupNeverRan
+        exp_alerts: []
+      - eval_time: 27h
+        alertname: DwellioBackupNeverRan
+        exp_alerts:
+          - exp_labels: { severity: warning, job: backup, instance: 'alloy:12345' }
+            exp_annotations:
+              summary: 'No successful backup recorded since the backup metrics target appeared'

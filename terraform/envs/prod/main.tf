@@ -55,6 +55,8 @@ module "ec2" {
   subnet_id             = module.network.subnet_id
   security_group_id     = module.network.security_group_id
   instance_profile_name = module.iam.instance_profile_name
+  backup_bucket         = module.s3_backup.bucket_name
+  backup_prefix         = module.s3_backup.prefix
 }
 
 # Бюджетні алерти — у terraform/bootstrap: вони мають пережити `terraform destroy` цього стеку.

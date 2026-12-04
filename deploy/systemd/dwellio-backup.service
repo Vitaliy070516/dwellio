@@ -1,0 +1,25 @@
+# Бекап PostgreSQL → S3 (День 20). Запускається таймером dwellio-backup.timer; вручну:
+#   sudo systemctl start dwellio-backup.service && journalctl -u dwellio-backup -n 50
+# Встановлює й оновлює scripts/deploy.sh (юніти живуть у репозиторії поруч зі скриптом).
+[Unit]
+Description=Dwellio: pg_dump to S3
+Documentation=file:///opt/dwellio/docs/runbooks/backup-restore.md
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# BACKUP_BUCKET, BACKUP_PREFIX, AWS_REGION — пише user_data з Terraform. Немає файлу = юніт падає одразу.
+EnvironmentFile=/etc/dwellio/backup.env
+ExecStart=/opt/dwellio/scripts/backup.sh
+# root, бо потрібен docker.sock (= root на хості так чи інакше). Обмежуємо решту:
+# /usr, /boot, /etc — лише читання; домашні каталоги не видно; свій /tmp.
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+# Бекап не повинен відбирати CPU/диск у застосунку на t3.small (CPU-кредити в режимі standard, ADR-006).
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=30min

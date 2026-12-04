@@ -56,6 +56,18 @@ loki.process "levels" {
   forward_to = [loki.write.local.receiver]
 }
 
+// Метрики бекапу (День 20). scripts/backup.sh працює на хості з systemd timer, а не в контейнері, тож
+// Prometheus нема кого скрейпити. Окремий node_exporter / Pushgateway = ще контейнер і пам'ять на t3.small;
+// натомість вбудований в Alloy node_exporter лише з колектором textfile читає файл, який пише скрипт.
+// Prometheus забирає його з http://alloy:12345/api/v0/component/prometheus.exporter.unix.backup/metrics.
+prometheus.exporter.unix "backup" {
+  set_collectors = ["textfile"]
+
+  textfile {
+    directory = "/var/lib/dwellio-backup-metrics"
+  }
+}
+
 loki.write "local" {
   endpoint {
     url = "http://loki:3100/loki/api/v1/push"
