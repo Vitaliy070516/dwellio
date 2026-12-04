@@ -537,6 +537,41 @@ dwellio/
 - `pg_dump` за systemd timer → S3 (SSE, lifecycle 30 днів уже в Terraform); інстанс може лише писати.
 - Перевірений restore: дамп відновлюється в окремий контейнер, звірка кількості рядків і ембедингів, заміряні RTO/RPO у README.
 
+*Як реалізовано (2026-12-04):* ранбук — `docs/runbooks/backup-restore.md`.
+- **`scripts/backup.sh`** (на хості, не в контейнері; `pg_dump` — усередині `pgsql`, тож версія клієнта = версія сервера):
+  - **маніфест зі снапшота дампу:** `psql` у coproc відкриває `REPEATABLE READ` транзакцію, `pg_export_snapshot()` → у ній же рахує точні `count(*)` по таблицях, версії розширень і список індексів (`scripts/sql/backup-manifest.sql`) → `pg_dump -Fc --snapshot=<id>`. Маніфест описує рівно вміст дампу, тому drill звіряє рядки точно, а не «приблизно». Перевірено під записом: 400 вставок паралельно з бекапом, у снапшоті 102 — після restore ті самі 102;
+  - `pg_restore --list` до завантаження (битий архів не стане «успішним бекапом»), SHA-256 у маніфесті, `aws s3 cp --checksum-algorithm SHA256`; дамп першим, маніфест другим (маніфест у S3 = бекап завершено);
+  - контейнер шукається за мітками Compose, ім'я БД і користувач — зі змінних самого контейнера: скрипту не потрібні ні `.env.prod`, ні пароль;
+  - порожній `BACKUP_BUCKET` — помилка; локально лише явний `BACKUP_LOCAL_ONLY=1`; `flock` від паралельного запуску; 3 останні дампи лишаються на диску.
+- **systemd** (`deploy/systemd/`): `oneshot` під root (потрібен `docker.sock`) з `ProtectSystem=full`, `ProtectHome`, `PrivateTmp`, `Nice=10`, `IOSchedulingClass=idle`; таймер 01:30 UTC + до 15 хв, **`Persistent=true`** — інстанс вимикаємо на ніч (FinOps), пропущений бекап відпрацює після старту. Юніти ставить і оновлює `deploy.sh`; `/etc/dwellio/backup.env` (бакет, префікс, регіон, без секретів) пише `user_data` з Terraform.
+- **Метрики без нового контейнера:** скрипт пише textfile (`last_run_success`, `last_success_timestamp`, розмір, тривалість), вбудований в Alloy `prometheus.exporter.unix` лише з колектором `textfile` його віддає, Prometheus скрейпить `alloy:12345/api/v0/component/…/metrics`. Альтернативи — окремий node_exporter або Pushgateway (ще контейнер і пам'ять на t3.small). Невдача не стирає час останнього успіху — від нього рахує `DwellioBackupStale`.
+- **Алерти:** `DwellioBackupFailed` (одразу), `DwellioBackupStale` (> 26 год, `for: 15m` на нічний catch-up), `DwellioBackupNeverRan` (`up{job="backup"} == 1 unless …` замість `absent()`: на dev-стеку без цілі `backup` absent горів би завжди). 4 нові unit-тести promtool. Знахідка: тест з `interval: 1h` проходив «на порожнечі» — між точками далі за 5 хв lookback ряд зникає; інтервал 5m.
+- **`scripts/restore-drill.sh`:** SHA-256 → одноразовий `pgvector/pgvector:pg<major з маніфесту>` з `--network none` → `pg_restore --exit-on-error` під тим самим користувачем, що на проді → звірка відбитка (`scripts/verify-manifest.py`) → індекси валідні → KNN через `listing_embeddings_hnsw_idx` знаходить сам себе на відстані 0 → заміри. Знахідка: `pg_isready` через сокет відповідає «готово» ще тимчасовому init-серверу образу, тому `-h 127.0.0.1`.
+- **`scripts/restore-prod.sh`** — справжнє відновлення: спершу drill на тому самому дампі (битий дамп виявляється до `DROP`), підтвердження ім'ям проєкту, зупинка `web`/`app`/Reverb/воркерів, `DROP DATABASE … WITH (FORCE)` → `pg_restore` → `ANALYZE` → звірка → `docker start` тих самих контейнерів → healthcheck-и. Упало посередині — застосунок лишається зупиненим. Знахідка: `docker exec -i` у drill «з'їдав» stdin, з якого потім читалося підтвердження → drill тепер з `</dev/null`.
+- **Доступ до дампів:** інстанс — лише `PutObject`, `dwellio-tf` — лише `ListBucket`, читає тільки аварійний `dwellio-admin`; на сервер дамп потрапляє через presigned URL на 15 хв, а не через право читати бакет.
+- **CI:** `ci-smoke.sh` після smoke бекапить живий стек і проганяє drill — несумісна з `pg_restore` зміна схеми падає в PR.
+- **Make:** `prod-backup`, `restore-drill [f=]`, `prod-restore [f=]`, `backup-list`, `restore-drill-s3 key=` (бакет — з `terraform.tfvars`).
+
+*Перевірено (локальний прод-стек):*
+- Бекап ≈ 1 с, дамп 780 КіБ (база 14 МБ: 300 квартир, 275 ембедингів, 5 оголошень).
+- Drill: 5–7 с (старт одноразової БД 3–5 с, `pg_restore` < 1 с, звірка ≈ 1.2 с). Негативні: змінений байт → `sha256 mismatch`; маніфест із 301 квартирою → `MISMATCH`; обрізаний дамп з «правильною» сумою → `pg_restore` падає; контейнери drill прибираються.
+- `make prod-restore`: **простій 11.4 с**, після — `prod-smoke` OK (пошук, WebSocket 101, генерація до `completed`).
+- Алерт наживо: бекап з неіснуючим проєктом → `DwellioBackupFailed` firing за ~1 хв; успішний бекап → inactive.
+- S3-шлях — на Adobe S3Mock (MinIO з Docker Hub / quay.io недоступний без логіна): завантаження, ключі `pg_dump/YYYY/MM/DD/`, скачування назад і drill — PASSED.
+- `make obs-check`, `make tf-validate`, рендер `user_data` + `bash -n`, `systemd-analyze verify`, shellcheck усіх скриптів. PHP-коду не змінено.
+
+*Не перевірено:*
+- Нічого на EC2 (акаунт ще закритий): IMDSv2-облікові дані для `aws s3 cp`, systemd-юніти наживо, `Persistent=true` після stop/start, RTO сценарію «інстанс втрачено».
+- Збереження контрольної суми на боці S3 (`head-object --checksum-mode ENABLED`) — мок її не повертає.
+- Новий крок `ci-smoke.sh` — лише симуляцією тих самих команд локально; перший справжній прогін — у CI.
+
+*Known issues Дня 20:*
+- **`tf-destroy` видаляє бекапи** разом із бакетом (`force_destroy` демо). Для проду — бакет у `bootstrap` з `prevent_destroy` і реплікою в інший акаунт/регіон.
+- Роль інстансу може перезаписати існуючий ключ; оригінал живе лише 7 днів (noncurrent versions). Повний захист — S3 Object Lock, несумісний з `destroy` демо-бакета.
+- RPO 24 год (логічний дамп). PITR (WAL-G / pgBackRest з WAL у S3) — кандидат на тиждень 6 разом із SLO.
+- Redis не бекапиться: втрата тому обнуляє денний $-лічильник — ще один денний бюджет може бути витрачено. Запобіжник — ліміти в консолях провайдерів.
+- Алерти бекапу, як і решта, нікуди не доставляються (known issue Дня 19).
+
 **День 21 — буфер і README**
 - Розділ «Деплой на AWS» у README (схема, вартість на день, як згорнути), скріншоти на Claude замість qwen.
 - Зупинка або `terraform destroy` інстансу після тижня; деталізація тижня 4 (Kubernetes).

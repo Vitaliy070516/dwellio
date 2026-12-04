@@ -277,6 +277,12 @@ make tf-validate
 make prod-build prod-up prod-migrate prod-seed prod-smoke
 ```
 
+- **Бекапи** ([ранбук](docs/runbooks/backup-restore.md)): `pg_dump` щодоби за systemd timer у S3; маніфест (точні рядки по таблицях, розширення, індекси) знімається з того самого снапшота, що й дамп. Restore drill — одноразовий Postgres без мережі, звірка з маніфестом, KNN через HNSW — проганяється в CI на кожному пуші. Алерти «бекап упав / застарів».
+
+```bash
+make prod-backup restore-drill
+```
+
 - **AWS** — з тижня 3, за [ранбуком безпечного старту](docs/runbooks/aws-account-setup.md): root лише з MFA і для білінгу, IAM-користувачі з MFA `dwellio-admin` (bootstrap) і `dwellio-tf` (щодня), ліміти в консолях Anthropic / Voyage, `terraform destroy` після демо.
 - **Kubernetes** — тиждень 4: Kustomize overlays, HPA, k3d.
 
@@ -284,6 +290,7 @@ make prod-build prod-up prod-migrate prod-seed prod-smoke
 
 > Повна версія (SLO/SLI, бекапи з перевіреним restore, 100×) — тиждень 6. Поточні тези:
 
+- **Бекапи: RPO 24 год, RTO ≤ 30 хв** (ціль). Виміряно на локальному прод-стеку: drill 5–7 с, повне відновлення робочої бази — 11.4 с простою, smoke після — OK; решта RTO — людина (знайти причину, вибрати дамп). Інстанс не може ні читати, ні видаляти бекапи (лише `PutObject`). Межі: логічний дамп без PITR, демо-бакет зникає з `terraform destroy`.
 - **Деградація замість відмови:** LLM недоступна → пошук без LLM; немає ембедингів → FTS + trigram; Reverb недоступний → результат через `GET`.
 - **SLI з логів:** кожна спроба генерації пише один JSON-рядок (`duration_ms`, `time_to_first_token_ms`, `outcome`, токени) — з нього в Loki будуються p95 TTFT і частка невдалих генерацій.
 - **Вузькі місця при 100×:** php-fpm і воркери масштабуються горизонтально (HPA/KEDA за довжиною черги); Reverb — через Redis pub/sub; PostgreSQL — read replica для пошуку, далі окремий vector store; ліміти провайдера LLM — черга як буфер + бюджет токенів.
@@ -297,5 +304,6 @@ app/Shared/                                    # спільне без зале�
 tests/{Feature,Unit,Architecture}/
 docker/  compose.yaml                          # Sail; profiles: ollama, obs, workers
 terraform/{bootstrap,modules,envs/prod}/
+deploy/systemd/  scripts/                     # таймер бекапу; deploy, backup, restore drill, smoke
 docs/{architecture.md,roadmap.md,adr/,runbooks/}
 ```

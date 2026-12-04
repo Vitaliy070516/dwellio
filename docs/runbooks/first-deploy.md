@@ -106,6 +106,7 @@ make prod-smoke PROD_URL=https://<app_domain>
 - [ ] `OK`; у браузері — пошук і генерація оголошення зі стрімінгом.
 - [ ] `curl -sI http://<app_domain>` → `308` на HTTPS.
 - [ ] На сервері: `docker stats --no-stream` і `free -m` — цифри в `docs/architecture.md` (звірка прогнозу ADR-006).
+- [ ] Бекап (День 20): `systemctl list-timers dwellio-backup.timer` показує наступний запуск; `sudo systemctl start dwellio-backup.service` → у `make backup-list` з'явилися `.dump` і `.manifest.json`; `make restore-drill-s3 key=…` — `PASSED`. Деталі — [ранбук бекапів](backup-restore.md).
 
 ## 6. Згорнути (FinOps)
 
@@ -115,7 +116,7 @@ make prod-smoke PROD_URL=https://<app_domain>
 make tf-destroy
 ```
 
-Втрачаються БД (сід повторюється за хвилину) і сертифікат. Новий EIP = новий домен sslip.io, тож ліміт Let's Encrypt на дублікати сертифіката (5 на тиждень для того самого імені) не зачіпається.
+Втрачаються БД (сід повторюється за хвилину), сертифікат і **бакет бекапів разом із дампами** (`force_destroy` демо-середовища; див. [ранбук бекапів](backup-restore.md), розділ 7). Новий EIP = новий домен sslip.io, тож ліміт Let's Encrypt на дублікати сертифіката (5 на тиждень для того самого імені) не зачіпається.
 
 ## Якщо щось пішло не так
 

@@ -69,6 +69,7 @@ aws ssm start-session --profile dwellio-admin --region eu-north-1 --target "$(te
 | `DwellioPostgresConnectionsHigh` | > 80% з 30 з'єднань | Хто тримає: `pg_stat_activity`; зависли воркери? |
 | `DwellioScrapeTargetDown` | Prometheus не бачить ціль | Контейнер живий? Для `app` — ще й php-fpm за Caddy |
 | `DwellioMetricsCollectorFailing` | `/metrics` живий, але колектор модуля падає | Майже завжди Redis; рядок `metrics collector failed` у логах `app` |
+| `DwellioBackupFailed` / `DwellioBackupStale` / `DwellioBackupNeverRan` | Бекап упав / немає успіху > 26 год / не було жодного (День 20) | [Ранбук бекапів](backup-restore.md), розділ 3 |
 
 **DLQ вручну** (на проді немає `rabbitmq-management`, тому через застосунок):
 
