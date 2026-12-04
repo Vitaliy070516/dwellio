@@ -12,7 +12,7 @@
 
 Головна ідея дизайну: **AI — ненадійна і платна залежність**. Тому кожен виклик LLM має fallback, ретраї з межею, DLQ і бюджет у Redis — у токенах на кожну ціль і в доларах на весь сервіс. Пошук працює навіть тоді, коли AI повністю лежить.
 
-> Статус: **MVP готовий** (тиждень 2 з 6): пошук, генерація зі стрімінгом, OpenAPI, ліміти витрат у $, публічне демо через тунель. Зараз — AWS + observability (тиждень 3), Kubernetes (тиждень 4). План — [`docs/roadmap.md`](docs/roadmap.md), архітектура і журнал рішень по днях — [`docs/architecture.md`](docs/architecture.md).
+> Статус: **MVP готовий**, прод-контур написано (дні 15–20): прод-образ, CI з публікацією образів, Terraform для AWS, Prometheus + Loki + Grafana з алертами, бекапи в S3 з перевіреним restore. Живий деплой на EC2 чекає на розблокування AWS-акаунта. Далі — Kubernetes і навантажувальний тест (дні 22–23), стійкість пошуку і фінальний review (дні 24–25), SLO і 100× (день 27). План — [`docs/roadmap.md`](docs/roadmap.md), архітектура і журнал рішень по днях — [`docs/architecture.md`](docs/architecture.md).
 
 ## Як це виглядає
 
@@ -107,7 +107,7 @@ sequenceDiagram
 
 ## Стек
 
-**Backend:** PHP 8.4, Laravel 13, Laravel AI SDK, Laravel Reverb · **Дані:** PostgreSQL 17 + pgvector, Redis, RabbitMQ · **AI:** Ollama (`bge-m3`, `qwen2.5:3b`) локально за $0, Anthropic Claude + Voyage AI у проді, Fake-и в тестах · **Якість:** Pest (Feature / Unit / Architecture), Vitest + jsdom (фронт), PHPStan `level: max`, Pint · **DevOps:** Docker / Sail, GitHub Actions + GitLab CI, Terraform (AWS), k3d (тиждень 4) · **Observability:** Prometheus, Loki, Grafana (профіль `obs`).
+**Backend:** PHP 8.4, Laravel 13, Laravel AI SDK, Laravel Reverb · **Дані:** PostgreSQL 17 + pgvector, Redis, RabbitMQ · **AI:** Ollama (`bge-m3`, `qwen2.5:3b`) локально за $0, Anthropic Claude + Voyage AI у проді, Fake-и в тестах · **Якість:** Pest (Feature / Unit / Architecture), Vitest + jsdom (фронт), PHPStan `level: max`, Pint · **DevOps:** Docker / Sail, GitHub Actions + GitLab CI, Terraform (AWS), k3d (дні 22–23) · **Observability:** Prometheus, Loki, Grafana (профіль `obs`).
 
 ## Швидкий старт
 
@@ -175,7 +175,7 @@ make demo-up
 
 Одна команда збирає фронт, кешує конфіг у режимі `DEMO_MODE` (лише читання квартир, жорсткіші ліміти, `APP_DEBUG=false`), проганяє чеклист `demo:check`, прогріває моделі Ollama і відкриває Quick Tunnel (`*.trycloudflare.com`, без акаунта, адреса нова при кожному старті). `.env` не змінюється.
 
-**Демо-посилання:** постійного немає свідомо — Quick Tunnel дає нову адресу при кожному старті, а демо крутиться на ноутбуці з локальною Ollama (пошук ~8 с на CPU). Живе посилання — на запит, на час співбесіди (`make demo-url`). Постійна адреса з'явиться разом із деплоєм на AWS (тиждень 3).
+**Демо-посилання:** постійного немає свідомо — Quick Tunnel дає нову адресу при кожному старті, а демо крутиться на ноутбуці з локальною Ollama (пошук ~8 с на CPU). Живе посилання — на запит, на час співбесіди (`make demo-url`). Постійна адреса з'явиться разом із деплоєм на AWS (день 26).
 
 Повернутися до локальної розробки:
 
@@ -284,11 +284,11 @@ make prod-backup restore-drill
 ```
 
 - **AWS** — з тижня 3, за [ранбуком безпечного старту](docs/runbooks/aws-account-setup.md): root лише з MFA і для білінгу, IAM-користувачі з MFA `dwellio-admin` (bootstrap) і `dwellio-tf` (щодня), ліміти в консолях Anthropic / Voyage, `terraform destroy` після демо.
-- **Kubernetes** — тиждень 4: Kustomize overlays, HPA, k3d.
+- **Kubernetes** — дні 22–23: Kustomize overlays, HPA, k3d, навантаження k6.
 
 ## System Design & SRE
 
-> Повна версія (SLO/SLI, бекапи з перевіреним restore, 100×) — тиждень 6. Поточні тези:
+> Повна версія (SLO/SLI, бекапи з перевіреним restore, 100×) — день 27. Поточні тези:
 
 - **Бекапи: RPO 24 год, RTO ≤ 30 хв** (ціль). Виміряно на локальному прод-стеку: drill 5–7 с, повне відновлення робочої бази — 11.4 с простою, smoke після — OK; решта RTO — людина (знайти причину, вибрати дамп). Інстанс не може ні читати, ні видаляти бекапи (лише `PutObject`). Межі: логічний дамп без PITR, демо-бакет зникає з `terraform destroy`.
 - **Деградація замість відмови:** LLM недоступна → пошук без LLM; немає ембедингів → FTS + trigram; Reverb недоступний → результат через `GET`.
