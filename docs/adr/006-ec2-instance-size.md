@@ -69,6 +69,8 @@ Prod-light — один EC2, на якому в Docker Compose працює ве
 | Прод (`t3.small`) | Prometheus з retention 72 год і scrape раз на 30 с, Loki з retention 72 год на локальному диску, Grafana з дашбордами з provisioning, `postgres_exporter`, `redis_exporter`, вбудований Prometheus-плагін RabbitMQ. Сумарна стеля ≈ 384 МБ | Алерти «$ за день > 80% стелі» і «DLQ не порожня» мають працювати там, де живуть гроші й черги |
 | Лише локально (профіль `obs`) | Довга історія, експерименти з дашбордами, профілювання, Ollama | Пам'ять і диск, а після `destroy` історія метрик однаково зникає |
 
+*Перевірено на Дні 19 (локальний прод-стек, простій):* observability займає **383 МБ** (Grafana 164, Alloy 66, Loki 62, Prometheus 53, docker-proxy 22, два експортери по 9) при застосунку 355 МБ — разом ≈ 740 МБ із 2 ГБ. Прогноз 384 МБ підтвердився, але лише після того, як у Grafana вимкнули 12 непотрібних вбудованих плагінів: кожен — окремий процес на 20–35 МБ, і без цього Grafana сама з'їдала > 250 МБ.
+
 Параметри, які з цього випливають для Дня 16 (`compose.prod.yaml`): php-fpm `pm = static`, `pm.max_children = 4`; PostgreSQL `shared_buffers = 128MB`, `max_connections = 30`; RabbitMQ `vm_memory_high_watermark.absolute = 200MiB`; Redis `maxmemory 48mb` з **`noeviction`**. Чому не `allkeys-lru`: у Redis лежать лічильники бюджету в $ і rate limit. Якщо їх витіснить LRU, ліміт тихо обнулиться. Нехай краще запис упаде з помилкою, ніж бюджет перестане працювати.
 
 ## Наслідки
