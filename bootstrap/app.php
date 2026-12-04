@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 use App\Shared\Http\Middleware\ReadOnlyInDemo;
 use App\Shared\Http\Problems\ProblemRenderer;
+use App\Shared\Observability\Http\MetricsController;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Route;
 
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
@@ -16,6 +18,11 @@ return Application::configure(basePath: dirname(__DIR__))
         api: __DIR__.'/../routes/api.php',
         commands: __DIR__.'/../routes/console.php',
         health: '/up',
+        // /metrics поза групами `web`/`api`: без сесії, cookies, CSRF і throttle — Prometheus ходить раз на 30 с.
+        // Захист — мережевий: публічний Caddy віддає на /metrics 404 (див. MetricsController).
+        then: static function (): void {
+            Route::get('/metrics', MetricsController::class)->name('metrics');
+        },
     )
     // POST /api/broadcasting/auth у групі `api`: stateless, без сесії й CSRF.
     // Хто має право на канал, вирішує guard каналу (див. routes/channels.php); ліміт — у GenerationServiceProvider.

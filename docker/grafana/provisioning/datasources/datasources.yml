@@ -1,9 +1,23 @@
+# Джерела даних як код (dev-профіль obs і прод). uid фіксовані: на них посилається дашборд
+# docker/grafana/dashboards/dwellio.json, тож він працює в будь-якій інсталяції без ручного вибору джерела.
 apiVersion: 1
+
 datasources:
   - name: Prometheus
+    uid: prometheus
     type: prometheus
+    access: proxy
     url: http://prometheus:9090
     isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: 30s
+
   - name: Loki
+    uid: loki
     type: loki
+    access: proxy
     url: http://loki:3100
+    editable: false
+    jsonData:
+      maxLines: 1000

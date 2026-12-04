@@ -9,6 +9,8 @@
 #   з `internal: true`: без опублікованих портів і без виходу в інтернет, з паролями;
 # - ліміти пам'яті під 2 ГБ (сума лімітів ≈ 1.6 ГБ — це стеля, а не очікуване споживання);
 # - restart: unless-stopped і ротація логів (диск gp3 20 ГБ не заповниться логами).
+# - observability (День 19, ADR-006) — профіль `obs`: Prometheus, Loki, Alloy, Grafana, експортери.
+#   На сервері вмикає scripts/deploy.sh, у CI smoke — ні (там вона лише сповільнила б прогін).
 
 x-logging: &logging
     driver: json-file
@@ -83,6 +85,8 @@ services:
             - 'caddy-config:/config'
         networks:
             - edge
+            # Внутрішній :9180 (/metrics, /caddy/metrics) — для Prometheus; порт не опубліковано.
+            - obs
         depends_on:
             app:
                 condition: service_healthy
@@ -247,6 +251,8 @@ services:
             - './docker/rabbitmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro'
         networks:
             - backend
+            # :15692 (rabbitmq_prometheus) — для Prometheus. AMQP-порт з obs теж видно, але без пароля він марний.
+            - obs
         healthcheck:
             test: ['CMD', 'rabbitmq-diagnostics', '-q', 'ping']
             interval: 10s
@@ -257,6 +263,225 @@ services:
         logging: *logging
         mem_limit: 256m
 
+    # =====================================================================================================
+    # Observability (День 19, профіль `obs`). Бюджет ADR-006: ≈ 384 МБ на все разом, retention 72 год —
+    # «що відбувається зараз і що сталося вночі», а не довга історія (вона живе лише локально).
+    # Назовні не відкрито нічого: Grafana слухає 127.0.0.1, доступ — через SSM port forwarding
+    # (docs/runbooks/observability.md). Security Group, як і раніше, — лише 80/443.
+    # =====================================================================================================
+
+    prometheus:
+        profiles: ['obs']
+        image: 'prom/prometheus:v3.16.0'
+        command:
+            - --config.file=/etc/prometheus/prometheus.yml
+            - --storage.tsdb.path=/prometheus
+            # 72 год або 512 МБ — що настане раніше. Розмір — запобіжник для диска gp3 20 ГБ.
+            - --storage.tsdb.retention.time=72h
+            - --storage.tsdb.retention.size=512MB
+        volumes:
+            - './docker/prometheus/prometheus.prod.yml:/etc/prometheus/prometheus.yml:ro'
+            - './docker/prometheus/rules:/etc/prometheus/rules:ro'
+            - 'prometheus-data:/prometheus'
+        networks:
+            - obs
+        healthcheck:
+            test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:9090/-/ready']
+            interval: 15s
+            timeout: 5s
+            retries: 5
+            start_period: 20s
+        restart: unless-stopped
+        logging: *logging
+        security_opt:
+            - 'no-new-privileges:true'
+        cap_drop:
+            - ALL
+        mem_limit: 160m
+
+    loki:
+        profiles: ['obs']
+        image: 'grafana/loki:3.7.11'
+        command: ['-config.file=/etc/loki/loki-config.yml']
+        environment:
+            GOMEMLIMIT: 160MiB
+        volumes:
+            - './docker/loki/loki-config.yml:/etc/loki/loki-config.yml:ro'
+            - 'loki-data:/loki'
+        networks:
+            - obs
+        # Без healthcheck: образ Loki не має ні shell, ні wget/curl. Готовність (/ready) перевіряє Prometheus
+        # (job loki → up), а Alloy сам повторює відправку, поки Loki стартує.
+        restart: unless-stopped
+        logging: *logging
+        security_opt:
+            - 'no-new-privileges:true'
+        cap_drop:
+            - ALL
+        mem_limit: 192m
+
+    # Збирач логів: читає stdout/stderr контейнерів цього compose-проєкту і шле в Loki з мітками
+    # service / level. Promtail — EOL, Alloy — його заміна від Grafana.
+    alloy:
+        profiles: ['obs']
+        image: 'grafana/alloy:v1.22.0'
+        # Не root: сокет Docker Alloy не потрібен (логи йдуть через docker-proxy по TCP), а дані — у власному томі.
+        user: alloy
+        command:
+            - run
+            - --storage.path=/var/lib/alloy/data
+            - --server.http.listen-addr=0.0.0.0:12345
+            - /etc/alloy/config.alloy
+        environment:
+            # Лише контейнери свого проєкту: на машині розробника поруч живуть Sail і CI-стек.
+            DWELLIO_COMPOSE_PROJECT: '${COMPOSE_PROJECT_NAME}'
+            GOMEMLIMIT: 100MiB
+        volumes:
+            - './docker/alloy/config.alloy:/etc/alloy/config.alloy:ro'
+            - 'alloy-data:/var/lib/alloy/data'
+        networks:
+            - obs
+            - docker-api
+        depends_on:
+            loki:
+                condition: service_started
+            docker-proxy:
+                condition: service_started
+        restart: unless-stopped
+        logging: *logging
+        security_opt:
+            - 'no-new-privileges:true'
+        cap_drop:
+            - ALL
+        mem_limit: 128m
+
+    # Docker socket = root на хості: будь-хто з доступом до нього запустить привілейований контейнер.
+    # Тому Alloy його не бачить, а ходить через проксі, що пропускає лише GET /containers/* (список і логи)
+    # і GET /networks.
+    # POST (створення/запуск контейнерів), exec, images, volumes — 403.
+    docker-proxy:
+        profiles: ['obs']
+        image: 'tecnativa/docker-socket-proxy:3.4'
+        environment:
+            CONTAINERS: 1
+            # discovery.docker читає мережі контейнерів для міток (__meta_docker_network_*).
+            NETWORKS: 1
+            EVENTS: 1
+            PING: 1
+            VERSION: 1
+            POST: 0
+        volumes:
+            - '/var/run/docker.sock:/var/run/docker.sock:ro'
+        networks:
+            - docker-api
+        restart: unless-stopped
+        logging: *logging
+        security_opt:
+            - 'no-new-privileges:true'
+        read_only: true
+        # Entrypoint рендерить haproxy.cfg у /tmp, pid — у /run.
+        tmpfs:
+            - /run
+            - /tmp
+        mem_limit: 32m
+
+    grafana:
+        profiles: ['obs']
+        image: 'grafana/grafana:13.3.2'
+        environment:
+            GF_SECURITY_ADMIN_USER: admin
+            GF_SECURITY_ADMIN_PASSWORD: '${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD is required (scripts/init-env-prod.sh)}'
+            GF_USERS_ALLOW_SIGN_UP: 'false'
+            GF_AUTH_ANONYMOUS_ENABLED: 'false'
+            GF_ANALYTICS_REPORTING_ENABLED: 'false'
+            GF_ANALYTICS_CHECK_FOR_UPDATES: 'false'
+            GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: 'false'
+            GF_NEWS_NEWS_FEED_ENABLED: 'false'
+            GF_PLUGINS_PREINSTALL_DISABLED: 'true'
+            GF_LOG_MODE: console
+            GF_LOG_CONSOLE_FORMAT: json
+            # Знахідка (День 19): Grafana запускає КОЖЕН вбудований backend-плагін окремим процесом
+            # по 20–35 МБ — 14 процесів ≈ 350 МБ, хоча потрібні лише Prometheus і Loki. Вимикаємо решту.
+            GF_PLUGINS_DISABLE_PLUGINS: 'cloudwatch,elasticsearch,grafana-postgresql-datasource,grafana-pyroscope-datasource,influxdb,jaeger,mssql,mysql,opentsdb,stackdriver,tempo,zipkin'
+            # Go GC стискає купу основного процесу раніше, ніж cgroup почне віднімати сторінки (memory.max).
+            GOMEMLIMIT: 150MiB
+        ports:
+            # Лише loopback хоста: з інтернету недоступно навіть при помилці в Security Group.
+            # Доступ: SSM port forwarding → http://localhost:3000 на ноутбуці.
+            - '127.0.0.1:${GRAFANA_PORT:-3000}:3000'
+        volumes:
+            - './docker/grafana/provisioning:/etc/grafana/provisioning:ro'
+            - './docker/grafana/dashboards:/var/lib/grafana/dashboards:ro'
+            - 'grafana-data:/var/lib/grafana'
+        networks:
+            - obs
+            # Мережа без `internal`: потрібна лише для опублікованого порту (internal-мережа його не прокидає).
+            - grafana-ui
+        depends_on:
+            prometheus:
+                condition: service_healthy
+            loki:
+                condition: service_started
+        healthcheck:
+            test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:3000/api/health']
+            interval: 15s
+            timeout: 5s
+            retries: 10
+            start_period: 30s
+        restart: unless-stopped
+        logging: *logging
+        security_opt:
+            - 'no-new-privileges:true'
+        cap_drop:
+            - ALL
+        mem_limit: 256m
+
+    # Redis з noeviction (ADR-006): заповнення maxmemory = помилки запису лічильників бюджету й rate limit.
+    # Експортер дає used/max memory для алерту задовго до цього.
+    redis-exporter:
+        profiles: ['obs']
+        image: 'oliver006/redis_exporter:v1.99.0-alpine'
+        environment:
+            REDIS_ADDR: 'redis://redis:6379'
+            REDIS_PASSWORD: '${REDIS_PASSWORD:?REDIS_PASSWORD is required}'
+        networks:
+            - backend
+            - obs
+        depends_on:
+            redis:
+                condition: service_healthy
+        restart: unless-stopped
+        logging: *logging
+        security_opt:
+            - 'no-new-privileges:true'
+        cap_drop:
+            - ALL
+        read_only: true
+        mem_limit: 32m
+
+    # max_connections=30 (ADR-006): вичерпання з'єднань = 500 на всіх запитах. Експортер показує запас.
+    postgres-exporter:
+        profiles: ['obs']
+        image: 'prometheuscommunity/postgres-exporter:v0.21.1'
+        environment:
+            DATA_SOURCE_URI: 'pgsql:5432/${DB_DATABASE:-dwellio}?sslmode=disable'
+            DATA_SOURCE_USER: '${DB_USERNAME:-dwellio}'
+            DATA_SOURCE_PASS: '${DB_PASSWORD:?DB_PASSWORD is required}'
+        networks:
+            - backend
+            - obs
+        depends_on:
+            pgsql:
+                condition: service_healthy
+        restart: unless-stopped
+        logging: *logging
+        security_opt:
+            - 'no-new-privileges:true'
+        cap_drop:
+            - ALL
+        read_only: true
+        mem_limit: 32m
+
 networks:
     # Публічна сторона: Caddy і PHP-процеси (їм потрібен вихід до API Anthropic / Voyage).
     edge:
@@ -265,6 +490,17 @@ networks:
     backend:
         driver: bridge
         internal: true
+    # Observability: Prometheus ↔ цілі scrape, Alloy → Loki, Grafana → обидва. Без маршруту назовні.
+    obs:
+        driver: bridge
+        internal: true
+    # Alloy ↔ docker-proxy: окрема мережа, щоб проксі до Docker API не бачив ніхто, крім збирача логів.
+    docker-api:
+        driver: bridge
+        internal: true
+    # Лише для публікації порту Grafana на 127.0.0.1.
+    grafana-ui:
+        driver: bridge
 
 volumes:
     pgsql-data:
@@ -272,3 +508,7 @@ volumes:
     rabbitmq-data:
     caddy-data:
     caddy-config:
+    prometheus-data:
+    loki-data:
+    alloy-data:
+    grafana-data:

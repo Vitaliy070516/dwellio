@@ -2,7 +2,7 @@
 SAIL := ./vendor/bin/sail
 
 .DEFAULT_GOAL := help
-.PHONY: help up up-ollama up-obs up-workers up-all down test stan pint pint-check artisan shell composer check test-js queue-setup worker worker-generation workers-restart reverb-logs build reindex ai-usage search-eval search-stats openapi openapi-check demo-up demo-url demo-check demo-down tf-fmt tf-validate aws-login aws-whoami tf-bootstrap-plan tf-bootstrap-apply tf-init tf-plan tf-apply tf-destroy prod-build prod-up prod-migrate prod-seed prod-down prod-ps prod-logs prod-stats prod-smoke prod-push
+.PHONY: help up up-ollama up-obs up-workers up-all down test stan pint pint-check artisan shell composer check test-js queue-setup worker worker-generation workers-restart reverb-logs build reindex ai-usage search-eval search-stats openapi openapi-check demo-up demo-url demo-check demo-down tf-fmt tf-validate aws-login aws-whoami tf-bootstrap-plan tf-bootstrap-apply tf-init tf-plan tf-apply tf-destroy prod-build prod-up prod-migrate prod-seed prod-down prod-ps prod-logs prod-stats prod-smoke prod-push obs-check
 
 help: ## Список команд
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-12s\033[0m %s\n",$$1,$$2}'
@@ -175,7 +175,8 @@ tf-destroy: ## Prod: згорнути все після демо (FinOps). State
 # Потрібен .env.prod (cp .env.prod.example .env.prod; локально HTTP_PORT=8081, HTTPS_PORT=8443).
 # `docker compose`, а не sail: прод-образ самодостатній, Sail тут ні до чого.
 PROD_TAG ?= $(shell git rev-parse --short=12 HEAD)
-PROD_COMPOSE = DWELLIO_TAG=$(PROD_TAG) docker compose -p dwellio-prod -f compose.prod.yaml --env-file .env.prod
+# --profile obs: локальний прод-стек разом з observability (День 19), як і на сервері (deploy.sh).
+PROD_COMPOSE = DWELLIO_TAG=$(PROD_TAG) docker compose -p dwellio-prod -f compose.prod.yaml --env-file .env.prod --profile obs
 PROD_URL ?= https://localhost:8443
 
 prod-build: ## Зібрати образи app і web з тегом git SHA (multi-stage Dockerfile)
@@ -222,3 +223,13 @@ composer: ## make composer c="require x/y"
 
 shell: ## bash у контейнері
 	$(SAIL) shell
+
+# ---- Observability (День 19): конфіги перевіряються тими самими бінарниками, що працюють на сервері ----
+PROMTOOL = docker run --rm -v $(CURDIR)/docker/prometheus:/p:ro -w /p --entrypoint promtool prom/prometheus:v3.16.0
+obs-check: ## promtool: конфіги Prometheus, правила алертів і їхні unit-тести; синтаксис Alloy і Caddy
+	$(PROMTOOL) check config --syntax-only prometheus.yml prometheus.prod.yml
+	$(PROMTOOL) check rules rules/dwellio.yml
+	$(PROMTOOL) test rules tests/dwellio_test.yml
+	docker run --rm -v $(CURDIR)/docker/alloy:/a:ro grafana/alloy:v1.22.0 fmt /a/config.alloy >/dev/null
+	docker run --rm -e APP_DOMAIN=localhost -v $(CURDIR)/docker/caddy/Caddyfile.prod:/etc/caddy/Caddyfile:ro caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile >/dev/null
+	@echo "obs-check: OK"

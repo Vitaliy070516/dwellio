@@ -1,0 +1,146 @@
+# Unit-тести алертів: promtool test rules (make obs-check, CI). Інтервал 30 с — як scrape на сервері.
+rule_files:
+  - ../rules/dwellio.yml
+
+evaluation_interval: 30s
+
+tests:
+  # $ за день: 0.50 → 0.85 від стелі $1. Алерт без `for`: витрати за день лише ростуть.
+  - interval: 30s
+    input_series:
+      - series: 'dwellio_ai_spend_usd{window="day", job="app"}'
+        values: '0.50 0.50 0.85 0.85'
+      - series: 'dwellio_ai_spend_limit_usd{window="day", job="app"}'
+        values: '1 1 1 1'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: DwellioAiDailySpendHigh
+        exp_alerts: []
+      - eval_time: 90s
+        alertname: DwellioAiDailySpendHigh
+        exp_alerts:
+          - exp_labels: { severity: warning, window: day, job: app }
+            exp_annotations:
+              summary: 'AI spend today is 85% of the daily cap'
+              description: 'At 100% paid AI calls are blocked until 00:00 UTC: search degrades to text-only, generation answers 503.'
+
+  # Стеля 0 (Fake / Ollama): ділення на нуль не повинно давати алерт.
+  - interval: 30s
+    input_series:
+      - series: 'dwellio_ai_spend_usd{window="day", job="app"}'
+        values: '0 0 0'
+      - series: 'dwellio_ai_spend_limit_usd{window="day", job="app"}'
+        values: '0 0 0'
+    alert_rule_test:
+      - eval_time: 60s
+        alertname: DwellioAiDailySpendHigh
+        exp_alerts: []
+
+  # DLQ: одне повідомлення протягом хвилини → алерт; основна черга з повідомленнями — не DLQ.
+  - interval: 30s
+    input_series:
+      - series: 'rabbitmq_detailed_queue_messages{queue="generation.failed", vhost="/", job="rabbitmq-queues"}'
+        values: '0 1 1 1 1'
+      - series: 'rabbitmq_detailed_queue_messages{queue="generation", vhost="/", job="rabbitmq-queues"}'
+        values: '5 5 5 5 5'
+    alert_rule_test:
+      - eval_time: 60s
+        alertname: DwellioDeadLetterQueueNotEmpty
+        exp_alerts: []
+      - eval_time: 120s
+        alertname: DwellioDeadLetterQueueNotEmpty
+        exp_alerts:
+          - exp_labels: { severity: warning, queue: generation.failed, vhost: /, job: rabbitmq-queues }
+            exp_annotations:
+              summary: 'Dead letter queue generation.failed holds 1 message(s)'
+              description: 'Inspect with rabbitmqadmin / logs ("ad generation failed", "listing embedding failed") and requeue or purge.'
+
+  # Воркер генерації впав на 2-й хвилині: опитування зупинились → через 5 хв (rate) + 5 хв (for) — critical.
+  # Воркер ембедингів живий: черга порожня, але get_empty росте — мовчить. Споживачів 0 в обох (basic.get).
+  - interval: 1m
+    input_series:
+      - series: 'rabbitmq_detailed_queue_get_empty_total{queue="generation", vhost="/", job="rabbitmq-queues"}'
+        values: '0 20 40 40x20'
+      - series: 'rabbitmq_detailed_queue_get_ack_total{queue="generation", vhost="/", job="rabbitmq-queues"}'
+        values: '0 1 2 2x20'
+      - series: 'rabbitmq_detailed_queue_consumers{queue="generation", vhost="/", job="rabbitmq-queues"}'
+        values: '0x22'
+      - series: 'rabbitmq_detailed_queue_get_empty_total{queue="embeddings", vhost="/", job="rabbitmq-queues"}'
+        values: '0+20x22'
+      - series: 'rabbitmq_detailed_queue_get_ack_total{queue="embeddings", vhost="/", job="rabbitmq-queues"}'
+        values: '0x22'
+      - series: 'rabbitmq_detailed_queue_consumers{queue="embeddings", vhost="/", job="rabbitmq-queues"}'
+        values: '0x22'
+      # DLQ ніхто не опитує — і це не привід для алерту.
+      - series: 'rabbitmq_detailed_queue_get_empty_total{queue="generation.failed", vhost="/", job="rabbitmq-queues"}'
+        values: '0x22'
+      - series: 'rabbitmq_detailed_queue_get_ack_total{queue="generation.failed", vhost="/", job="rabbitmq-queues"}'
+        values: '0x22'
+      - series: 'rabbitmq_detailed_queue_consumers{queue="generation.failed", vhost="/", job="rabbitmq-queues"}'
+        values: '0x22'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: DwellioQueueWorkerAbsent
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: DwellioQueueWorkerAbsent
+        exp_alerts:
+          - exp_labels: { severity: critical, queue: generation }
+            exp_annotations:
+              summary: 'No worker has polled queue generation for 10 minutes'
+              description: 'Worker container is down or stuck. Check `docker compose ps` and worker logs.'
+
+  # Push-режим (rabbitmq:consume): опитувань немає, але є підписник — алерту немає.
+  - interval: 1m
+    input_series:
+      - series: 'rabbitmq_detailed_queue_get_empty_total{queue="generation", vhost="/", job="rabbitmq-queues"}'
+        values: '0x15'
+      - series: 'rabbitmq_detailed_queue_get_ack_total{queue="generation", vhost="/", job="rabbitmq-queues"}'
+        values: '0x15'
+      - series: 'rabbitmq_detailed_queue_consumers{queue="generation", vhost="/", job="rabbitmq-queues"}'
+        values: '1x15'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: DwellioQueueWorkerAbsent
+        exp_alerts: []
+
+  # 5xx: 10% помилок при достатньому трафіку → алерт; scrape-трафік (server="metrics") не рахується.
+  - interval: 1m
+    input_series:
+      - series: 'caddy_http_request_duration_seconds_count{server="srv0", code="200"}'
+        values: '0+54x15'
+      - series: 'caddy_http_request_duration_seconds_count{server="srv0", code="502"}'
+        values: '0+6x15'
+      - series: 'caddy_http_request_duration_seconds_count{server="metrics", code="200"}'
+        values: '0+1000x15'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: DwellioHighServerErrorRate
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: '10% of requests end with 5xx'
+
+  # Той самий відсоток, але 2 запити на годину — нижче порогу трафіку, алерту немає.
+  - interval: 1m
+    input_series:
+      - series: 'caddy_http_request_duration_seconds_count{server="srv0", code="200"}'
+        values: '0x15'
+      - series: 'caddy_http_request_duration_seconds_count{server="srv0", code="500"}'
+        values: '0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: DwellioHighServerErrorRate
+        exp_alerts: []
+
+  - interval: 1m
+    input_series:
+      - series: 'up{job="redis", instance="redis-exporter:9121"}'
+        values: '1 0x5'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: DwellioScrapeTargetDown
+        exp_alerts:
+          - exp_labels: { severity: warning, job: redis, instance: 'redis-exporter:9121' }
+            exp_annotations:
+              summary: 'Prometheus cannot scrape redis (redis-exporter:9121)'

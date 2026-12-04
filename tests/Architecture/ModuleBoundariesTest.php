@@ -74,3 +74,12 @@ arch('ApiProblem is thrown only by the HTTP layer')
         'App\Modules\Search\Http',
         'App\Modules\Generation\Http',
     ]);
+
+/*
+ * Observability (День 19): модуль віддає бізнес-метрики через спільний контракт і тег у контейнері,
+ * а ендпоінт /metrics у Shared про модулі не знає (див. «Shared does not depend on modules»).
+ */
+arch('Module metrics collectors implement the shared contract')
+    ->expect(['App\Modules\AI\Metrics', 'App\Modules\Search\Metrics'])
+    ->toImplement('App\Shared\Observability\MetricsCollector')
+    ->toBeFinal();

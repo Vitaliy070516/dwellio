@@ -4,6 +4,10 @@ declare(strict_types=1);
 
 return [
 
+    // Версія застосунку = git SHA образу (Dockerfile: ARG/ENV APP_VERSION). Метрика dwellio_build_info
+    // показує в Grafana, яка версія працювала під час інциденту, і чи всі процеси на одній версії після деплою.
+    'version' => env('APP_VERSION', 'dev'),
+
     /*
     |--------------------------------------------------------------------------
     | AI: ембединги (модуль App\Modules\AI)

@@ -49,6 +49,21 @@ terraform:
         terraform -chdir=terraform/$stack validate
       done
 
+# Observability як код (День 19): конфіги Prometheus і unit-тести алертів. Alloy і Caddy перевіряє лише
+# GitHub (make obs-check потребує docker) — тут без dind заради трьох команд.
+observability:
+  stage: lint
+  image:
+    name: prom/prometheus:v3.16.0
+    entrypoint: ['']
+  cache: []
+  before_script: []
+  script:
+    - cd docker/prometheus
+    - promtool check config --syntax-only prometheus.yml prometheus.prod.yml
+    - promtool check rules rules/dwellio.yml
+    - promtool test rules tests/dwellio_test.yml
+
 pint:
   stage: lint
   script: vendor/bin/pint --test

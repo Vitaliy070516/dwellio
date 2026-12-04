@@ -38,6 +38,7 @@ sed -e "s|^APP_DOMAIN=.*|APP_DOMAIN=$DOMAIN|" \
     -e "s|^RABBITMQ_PASSWORD=.*|RABBITMQ_PASSWORD=$(hex 24)|" \
     -e "s|^REVERB_APP_KEY=.*|REVERB_APP_KEY=$(hex 16)|" \
     -e "s|^REVERB_APP_SECRET=.*|REVERB_APP_SECRET=$(hex 24)|" \
+    -e "s|^GRAFANA_ADMIN_PASSWORD=.*|GRAFANA_ADMIN_PASSWORD=$(hex 24)|" \
     .env.prod.example >.env.prod
 
 # Без ключів провайдерів — Fake-драйвери: стек піднімається і проходить smoke за $0.

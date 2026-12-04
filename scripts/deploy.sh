@@ -23,7 +23,8 @@ git checkout --quiet --detach "$TAG"
 export DWELLIO_TAG="$TAG"
 # Тег і в .env.prod: ручні `docker compose ... run app php artisan ...` на сервері беруть ту саму версію.
 sed -i "s|^DWELLIO_TAG=.*|DWELLIO_TAG=$TAG|" .env.prod
-compose=(docker compose -p dwellio -f compose.prod.yaml --env-file .env.prod)
+# --profile obs: Prometheus, Loki, Alloy, Grafana (День 19). Без профілю `up --remove-orphans` їх би зупинив.
+compose=(docker compose -p dwellio -f compose.prod.yaml --env-file .env.prod --profile obs)
 
 echo "==> pull images"
 "${compose[@]}" pull --quiet app web

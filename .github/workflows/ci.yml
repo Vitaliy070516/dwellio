@@ -127,11 +127,22 @@ jobs:
       - name: validate
         run: terraform validate
 
+  # Observability як код (День 19): синтаксис конфігів Prometheus / Alloy / Caddy і unit-тести алертів
+  # (promtool test rules). Тими самими образами, що працюють на сервері — `make obs-check` локально.
+  observability:
+    name: Prometheus rules → promtool tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - run: make obs-check
+
   # Прод-образи (День 17): зібрати один раз і перевірити саме їх — увесь compose.prod.yaml на Fake AI ($0).
   # Тут виконується чужий код (composer, npm, базові образи), тому прав на запис у реєстр цей job не має.
   images:
     name: Docker build → prod smoke
-    needs: [quality, js, terraform]
+    needs: [quality, js, terraform, observability]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     # shell: bash вмикає pipefail (без нього помилка ліворуч від | лишилася б непоміченою).

@@ -1,0 +1,63 @@
+// Grafana Alloy (День 19): логи контейнерів свого compose-проєкту → Loki.
+//
+// Звідки: Docker API через docker-proxy (лише GET /containers/*), а не сокет напряму.
+// Мітки — лише з малою кардинальністю: service (app, worker-generation, web...) і level.
+// Поля з контексту (ad_id, outcome, duration_ms) у мітки НЕ виносимо: кожне унікальне значення мітки =
+// окремий потік у Loki, і індекс розростається. Їх розбирає `| json` під час запиту.
+
+discovery.docker "containers" {
+  host             = "tcp://docker-proxy:2375"
+  refresh_interval = "15s"
+
+  filter {
+    name   = "label"
+    values = ["com.docker.compose.project=" + sys.env("DWELLIO_COMPOSE_PROJECT")]
+  }
+}
+
+discovery.relabel "containers" {
+  targets = discovery.docker.containers.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+    target_label  = "project"
+  }
+}
+
+loki.source.docker "containers" {
+  host          = "tcp://docker-proxy:2375"
+  targets       = discovery.docker.containers.targets
+  relabel_rules = discovery.relabel.containers.rules
+  forward_to    = [loki.process.levels.receiver]
+}
+
+loki.process "levels" {
+  // Laravel (Monolog JsonFormatter): {"message": ..., "context": {...}, "level_name": "INFO", ...}.
+  // Рядки не-JSON (старт Reverb, php-fpm) проходять без мітки level — stage.json їх не відкидає.
+  stage.json {
+    expressions = { level = "level_name" }
+  }
+
+  stage.labels {
+    values = { level = "" }
+  }
+
+  // Самі себе не збираємо: інакше кожен рядок Alloy/Loki про прийом логів породжував би новий рядок.
+  stage.drop {
+    source = "service"
+    expression = "^(alloy|loki|docker-proxy)$"
+  }
+
+  forward_to = [loki.write.local.receiver]
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

@@ -26,6 +26,12 @@
 		respond 404
 	}
 
+	# Бізнес-метрики Laravel (/metrics, День 19) — не для гостей демо.
+	@metrics path /metrics /metrics/*
+	handle @metrics {
+		respond 404
+	}
+
 	handle {
 		reverse_proxy laravel.test:80 {
 			header_up X-Forwarded-For {http.request.header.CF-Connecting-IP}

@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace App\Modules\Search;
 
+use App\Modules\Search\Metrics\SearchCacheMetrics;
 use App\Shared\Demo\DemoMode;
+use App\Shared\Observability\MetricsCollector;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
@@ -12,6 +14,11 @@ use Illuminate\Support\ServiceProvider;
 
 final class SearchServiceProvider extends ServiceProvider
 {
+    public function register(): void
+    {
+        $this->app->tag([SearchCacheMetrics::class], MetricsCollector::TAG);
+    }
+
     public function boot(): void
     {
         /*

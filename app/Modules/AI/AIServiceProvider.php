@@ -10,6 +10,7 @@ use App\Modules\AI\Contracts\StructuredOutputClient;
 use App\Modules\AI\Contracts\TextStreamClient;
 use App\Modules\AI\Contracts\TokenBudget;
 use App\Modules\AI\Enums\AiPurpose;
+use App\Modules\AI\Metrics\AiUsageMetrics;
 use App\Modules\AI\Services\BudgetedEmbeddingClient;
 use App\Modules\AI\Services\BudgetedStructuredOutputClient;
 use App\Modules\AI\Services\BudgetedTextStreamClient;
@@ -21,6 +22,7 @@ use App\Modules\AI\Services\LaravelAiEmbeddingClient;
 use App\Modules\AI\Services\LaravelAiStructuredOutputClient;
 use App\Modules\AI\Services\LaravelAiTextStreamClient;
 use App\Modules\AI\Services\PriceCatalog;
+use App\Shared\Observability\MetricsCollector;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -36,6 +38,8 @@ final class AIServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
+        $this->app->tag([AiUsageMetrics::class], MetricsCollector::TAG);
+
         // Ціни читаються з того самого singleton-а, що й бюджет: одне джерело правди про «платно / безкоштовно».
         $this->app->singleton(AiPricing::class, fn (): AiPricing => $this->app->make(TokenBudget::class));
         $this->app->singleton(TokenBudget::class, static function (): TokenBudget {

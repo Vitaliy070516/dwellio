@@ -1,0 +1,115 @@
+# Алерти Dwellio (День 19). Перевіряються unit-тестами: docker/prometheus/tests/dwellio_test.yml (make obs-check).
+#
+# Доставки поки немає (Alertmanager не піднято — пам'ять t3.small): стан алертів видно в Grafana
+# (Alerting → Alert rules, джерело Prometheus) і на http://prometheus:9090/alerts.
+groups:
+  - name: dwellio-finops
+    rules:
+      # Головний FinOps-алерт: 80% денної $-стелі. На 100% застосунок сам блокує платні виклики
+      # (TokenBudget) — алерт дає час зреагувати до того, як пошук деградує, а генерація почне відповідати 503.
+      # Фільтр «> 0» у знаменнику: стеля 0 (Fake/Ollama) дала б ділення на нуль → +Inf → хибний алерт.
+      - alert: DwellioAiDailySpendHigh
+        expr: |
+          dwellio_ai_spend_usd{window="day"}
+            / (dwellio_ai_spend_limit_usd{window="day"} > 0)
+          > 0.8
+        labels:
+          severity: warning
+        annotations:
+          summary: 'AI spend today is {{ $value | humanizePercentage }} of the daily cap'
+          description: 'At 100% paid AI calls are blocked until 00:00 UTC: search degrades to text-only, generation answers 503.'
+
+      - alert: DwellioAiMonthlySpendHigh
+        expr: |
+          dwellio_ai_spend_usd{window="month"}
+            / (dwellio_ai_spend_limit_usd{window="month"} > 0)
+          > 0.8
+        labels:
+          severity: warning
+        annotations:
+          summary: 'AI spend this month is {{ $value | humanizePercentage }} of the monthly cap'
+
+  - name: dwellio-queues
+    rules:
+      # Повідомлення в DLQ = Job вичерпала ретраї (або впала невідновно). Сама вона звідти не піде:
+      # потрібна людина — подивитися причину й перекинути назад (або видалити).
+      - alert: DwellioDeadLetterQueueNotEmpty
+        expr: rabbitmq_detailed_queue_messages{queue=~".+\\.failed"} > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Dead letter queue {{ $labels.queue }} holds {{ $value }} message(s)'
+          description: 'Inspect with rabbitmqadmin / logs ("ad generation failed", "listing embedding failed") and requeue or purge.'
+
+      # Healthcheck воркерів немає (known issue Дня 16). Знахідка: `queue:work` драйвера RabbitMQ не
+      # підписується на чергу (basic.consume), а опитує її (basic.get кожні --sleep=3 с), тому
+      # `consumers` завжди 0 — алерт «немає споживачів» горів би постійно. Сигнал життя — самі опитування:
+      # порожня черга дає get_empty, повна — get_ack. Нуль опитувань за 5 хв + ще 5 хв = воркер мертвий
+      # або завис довше за свій --timeout. `+ consumers` — щоб правило не збрехало після переходу на
+      # `rabbitmq:consume` (push). DLQ не опитує ніхто — їх виключено.
+      - alert: DwellioQueueWorkerAbsent
+        expr: |
+          sum by (queue) (
+            rate(rabbitmq_detailed_queue_get_empty_total{queue!~".+\\.failed"}[5m])
+            + rate(rabbitmq_detailed_queue_get_ack_total{queue!~".+\\.failed"}[5m])
+          )
+          + sum by (queue) (rabbitmq_detailed_queue_consumers{queue!~".+\\.failed"})
+          == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'No worker has polled queue {{ $labels.queue }} for 10 minutes'
+          description: 'Worker container is down or stuck. Check `docker compose ps` and worker logs.'
+
+  - name: dwellio-platform
+    rules:
+      # 5xx за даними Caddy (бачить і 502/504, коли php-fpm не відповів). Мінімум 0.05 RPS (3 запити/хв):
+      # на демо з парою запитів на годину одна помилка = 50%, і алерт був би шумом.
+      - alert: DwellioHighServerErrorRate
+        expr: |
+          (
+            sum(rate(caddy_http_request_duration_seconds_count{server!="metrics", code=~"5.."}[5m]))
+              / sum(rate(caddy_http_request_duration_seconds_count{server!="metrics"}[5m]))
+          ) > 0.05
+          and sum(rate(caddy_http_request_duration_seconds_count{server!="metrics"}[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: '{{ $value | humanizePercentage }} of requests end with 5xx'
+
+      # noeviction: досягли maxmemory → Redis відмовляє в записі → лічильники бюджету, rate limit і кеш падають.
+      - alert: DwellioRedisMemoryHigh
+        expr: redis_memory_used_bytes / (redis_memory_max_bytes > 0) > 0.8
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Redis uses {{ $value | humanizePercentage }} of maxmemory (noeviction: writes fail at 100%)'
+
+      - alert: DwellioPostgresConnectionsHigh
+        expr: sum(pg_stat_activity_count) / scalar(pg_settings_max_connections) > 0.8
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'PostgreSQL uses {{ $value | humanizePercentage }} of max_connections'
+
+      - alert: DwellioScrapeTargetDown
+        expr: up == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Prometheus cannot scrape {{ $labels.job }} ({{ $labels.instance }})'
+
+      # Ендпоінт живий, але колектор модуля впав (зазвичай — Redis недоступний): метрики $ «застигли».
+      - alert: DwellioMetricsCollectorFailing
+        expr: dwellio_metrics_collector_up == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Metrics collector {{ $labels.collector }} fails — its business metrics are stale'

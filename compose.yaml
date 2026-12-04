@@ -207,20 +207,23 @@ services:
         mem_limit: 128m
 
     # ---- profile: obs (Prometheus + Loki + Grafana) ----
+    # Ті самі правила алертів і дашборд, що й на проді. Повний ланцюжок (Caddy, Alloy → Loki, експортери)
+    # обкатується на локальному прод-стеку: `make prod-up` (див. docs/runbooks/observability.md).
     prometheus:
         profiles: ['obs']
-        image: 'prom/prometheus:latest'
+        image: 'prom/prometheus:v3.16.0'
         ports:
             - '${FORWARD_PROMETHEUS_PORT:-9090}:9090'
         volumes:
             - './docker/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro'
+            - './docker/prometheus/rules:/etc/prometheus/rules:ro'
             - 'sail-prometheus:/prometheus'
         networks:
             - sail
         mem_limit: 512m
     loki:
         profiles: ['obs']
-        image: 'grafana/loki:latest'
+        image: 'grafana/loki:3.7.11'
         command: ['-config.file=/etc/loki/loki-config.yml']
         ports:
             - '${FORWARD_LOKI_PORT:-3100}:3100'
@@ -232,7 +235,7 @@ services:
         mem_limit: 512m
     grafana:
         profiles: ['obs']
-        image: 'grafana/grafana:latest'
+        image: 'grafana/grafana:13.3.2'
         ports:
             - '${FORWARD_GRAFANA_PORT:-3000}:3000'
         environment:
@@ -240,6 +243,7 @@ services:
             GF_SECURITY_ADMIN_PASSWORD: '${GRAFANA_PASSWORD:-admin}'
         volumes:
             - './docker/grafana/provisioning:/etc/grafana/provisioning:ro'
+            - './docker/grafana/dashboards:/var/lib/grafana/dashboards:ro'
             - 'sail-grafana:/var/lib/grafana'
         networks:
             - sail

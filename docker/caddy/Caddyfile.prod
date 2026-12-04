@@ -9,10 +9,37 @@
 # APP_DOMAIN=localhost (локальна перевірка) → сертифікат від внутрішнього CA Caddy, без ACME.
 {
 	admin off
+	# Гістограма латентності й лічильники кодів відповіді для кожного запиту (День 19).
+	# Міряє Caddy, а не Laravel: бачимо і статику, і WebSocket, і запити, які до PHP не дійшли (502/504).
+	metrics
 	servers {
 		# HTTP/3 (QUIC) вимкнено: Security Group відкриває лише TCP 443, а UDP 443 — зайвий порт і зайва пам'ять.
 		protocols h1 h2
 	}
+	# Ім'я сервера — мітка `server` у метриках: дашборди відсікають scrape-трафік (server!="metrics").
+	servers :9180 {
+		name metrics
+	}
+}
+
+# Внутрішній listener для Prometheus (День 19). Порт 9180 не опубліковано (немає в `ports:`) і доступний
+# лише з мережі `obs` — тобто з контейнера Prometheus. Назовні (80/443) /metrics віддає 404.
+#   /metrics        — бізнес-метрики Laravel ($ і токени за день, hit rate кешу) через FastCGI;
+#   /caddy/metrics  — метрики самого Caddy (HTTP latency, коди, байти).
+# Шлях до Laravel не переписуємо: php_fastcgi передає в REQUEST_URI оригінальний URI, тож rewrite
+# у Laravel не дійшов би, і маршрут мусив би збігатися з зовнішнім шляхом.
+:9180 {
+	handle /metrics {
+		root * /var/www/html/public
+		php_fastcgi app:9000
+	}
+	handle /caddy/metrics {
+		metrics
+	}
+	handle {
+		respond 404
+	}
+	# Без access-логу: scrape кожні 30 с засмічував би Loki рядками без цінності.
 }
 
 {$APP_DOMAIN:localhost} {
@@ -28,6 +55,12 @@
 	# HTTP API Reverb (/apps/{id}/events) назовні не віддаємо: публікують лише воркери всередині Docker.
 	@reverbApi path /apps/*
 	handle @reverbApi {
+		respond 404
+	}
+
+	# Метрики — лише для Prometheus через внутрішній :9180. Назовні вони розкрили б витрати й навантаження.
+	@metrics path /metrics /metrics/*
+	handle @metrics {
 		respond 404
 	}
 
