@@ -5,6 +5,8 @@ declare(strict_types=1);
 use App\Modules\AI\Exceptions\EmbeddingFailedException;
 use App\Modules\AI\Exceptions\InvalidEmbeddingException;
 use App\Modules\AI\Services\FakeEmbeddingClient;
+use App\Modules\AI\Services\FakeStructuredOutputClient;
+use App\Modules\AI\Services\FakeTextStreamClient;
 
 it('returns a vector of the configured dimensions with unit length', function (): void {
     $embedding = (new FakeEmbeddingClient(1024))->embed('тиха квартира біля метро');
@@ -60,4 +62,30 @@ it('answers immediately without configured latency', function (): void {
     (new FakeEmbeddingClient(8))->embed('текст');
 
     expect((hrtime(true) - $started) / 1e6)->toBeLessThan(30.0);
+});
+
+/*
+ * [review] День 25: Fake — singleton, і з driver=fake живе у воркері годинами (стенд k6, CI).
+ * Історія викликів обмежена, лічильник — ні: тести, що рахують виклики, не залежать від обрізання.
+ */
+it('keeps a bounded call history in long-lived processes', function (): void {
+    $embeddings = new FakeEmbeddingClient(4);
+    $llm = new FakeStructuredOutputClient;
+    $stream = new FakeTextStreamClient;
+
+    $runs = FakeEmbeddingClient::HISTORY_LIMIT + 50;
+    for ($i = 1; $i <= $runs; $i++) {
+        $embeddings->embed("текст {$i}");
+        $llm->generate('instr', "запит {$i}", static fn (): array => []);
+        foreach ($stream->stream('instr', "квартира {$i}", 100) as $_) {
+            // дочитуємо стрім до кінця
+        }
+    }
+
+    expect($embeddings->embeddedTexts())->toHaveCount(FakeEmbeddingClient::HISTORY_LIMIT)
+        ->and($embeddings->embeddedTexts()[array_key_last($embeddings->embeddedTexts())])->toBe("текст {$runs}")
+        ->and($embeddings->callCount())->toBe($runs)
+        ->and($llm->prompts())->toHaveCount(FakeStructuredOutputClient::HISTORY_LIMIT)
+        ->and($llm->callCount())->toBe($runs)
+        ->and($stream->calls())->toHaveCount(FakeTextStreamClient::HISTORY_LIMIT);
 });

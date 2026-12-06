@@ -167,12 +167,12 @@ it('respects the limit', function (): void {
 it('caches the query embedding so a repeated search does not pay twice', function (): void {
     indexed(['title' => 'Тиха', 'description' => 'квартира']);
     fakeLlm()->respondWith(['semantic_query' => 'тиха квартира']);
-    $before = count(fakeEmbeddingClient()->embeddedTexts());
+    $before = fakeEmbeddingClient()->callCount();
 
     searchIds('тиха квартира');
     searchIds('тиха квартира');
 
-    expect(count(fakeEmbeddingClient()->embeddedTexts()) - $before)->toBe(1);
+    expect(fakeEmbeddingClient()->callCount() - $before)->toBe(1);
 });
 
 it('explains which branches matched each listing and at what rank', function (): void {

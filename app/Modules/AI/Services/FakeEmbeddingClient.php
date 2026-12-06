@@ -16,8 +16,16 @@ use Throwable;
  */
 final class FakeEmbeddingClient implements EmbeddingClient
 {
+    /**
+     * Скільки останніх текстів пам'ятати. Fake — singleton і з `driver=fake` живе у воркері годинами
+     * (стенд k6, CI): необмежений масив = повільний витік пам'яті (known issue Дня 23, закрито на Дні 25).
+     */
+    public const int HISTORY_LIMIT = 100;
+
     /** @var list<string> */
     private array $embedded = [];
+
+    private int $calls = 0;
 
     private ?Throwable $nextFailure = null;
 
@@ -49,6 +57,10 @@ final class FakeEmbeddingClient implements EmbeddingClient
         }
 
         $this->embedded[] = $text;
+        $this->calls++;
+        if (count($this->embedded) > self::HISTORY_LIMIT) {
+            array_shift($this->embedded);
+        }
 
         if ($this->latencyMs > 0) {
             // Як мережевий виклик: процес чекає, CPU не витрачає.
@@ -66,10 +78,16 @@ final class FakeEmbeddingClient implements EmbeddingClient
         return $this;
     }
 
-    /** @return list<string> */
+    /** @return list<string> останні HISTORY_LIMIT текстів, від старих до нових */
     public function embeddedTexts(): array
     {
         return $this->embedded;
+    }
+
+    /** Усього успішних викликів embed() за життя процесу (історія обрізана, лічильник — ні). */
+    public function callCount(): int
+    {
+        return $this->calls;
     }
 
     /**

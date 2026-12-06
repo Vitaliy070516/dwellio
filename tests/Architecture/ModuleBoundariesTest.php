@@ -83,3 +83,21 @@ arch('Module metrics collectors implement the shared contract')
     ->expect(['App\Modules\AI\Metrics', 'App\Modules\Search\Metrics'])
     ->toImplement('App\Shared\Observability\MetricsCollector')
     ->toBeFinal();
+
+/*
+ * День 25 ([review]): домен бачить AI лише через контракти. Реалізації (адаптери SDK, Fake-и, Budgeted- і
+ * Resilient-декоратори) та механіка стійкості — внутрішня справа модуля AI: збирає їх лише AIServiceProvider.
+ * Інакше пошук міг би взяти Fake-клієнт у проді або обійти запобіжник гарячого шляху, створивши клієнт сам.
+ */
+arch('Domain modules use AI only through contracts, never its implementations')
+    ->expect(['App\Modules\AI\Services', 'App\Modules\AI\Resilience'])
+    ->toOnlyBeUsedIn('App\Modules\AI');
+
+arch('Module service providers are final')
+    ->expect([
+        'App\Modules\AI\AIServiceProvider',
+        'App\Modules\Search\SearchServiceProvider',
+        'App\Modules\Generation\GenerationServiceProvider',
+    ])
+    ->toBeFinal()
+    ->toExtend('Illuminate\Support\ServiceProvider');

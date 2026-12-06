@@ -75,7 +75,7 @@ jobs:
         # Scramble бере типи атрибутів моделей зі схеми БД: без міграцій специфікація вийде іншою.
         run: |
           php artisan migrate --force --no-interaction
-          php artisan scramble:export
+          php artisan openapi:export
           git diff --exit-code -- docs/openapi.json || { echo "::error::docs/openapi.json is stale: run 'make openapi' and commit"; exit 1; }
 
       - name: Pest

@@ -72,13 +72,14 @@ make aws-login p=dwellio-owner
 make tf-bootstrap-plan
 ```
 
-Перевірити план: 1 бакет `dwellio-tfstate-<account>` (+ versioning, SSE, public access block, policy, lifecycle), 2 бюджети, 3 запобіжники акаунта (блок публічного доступу S3 на весь акаунт, заборона публічних snapshot EBS і AMI), IAM deployer (2 політики — основна й `-iam`, роль, 2 прив'язки) + boundary, і з Дня 21 — CD: OIDC-провайдер GitHub, роль `dwellio-ci-github` з політикою `dwellio-ci-deploy` і SSM-документ `dwellio-deploy` (усього 24 ресурси). **Жодних** `aws_iam_user` / `aws_iam_access_key`.
+Перевірити план: 1 бакет `dwellio-tfstate-<account>` (+ versioning, SSE, public access block, policy, lifecycle), 2 бюджети, 3 запобіжники акаунта (блок публічного доступу S3 на весь акаунт, заборона публічних snapshot EBS і AMI), IAM deployer (2 політики — основна й `-iam`, роль, 2 прив'язки) + boundary, і з Дня 21 — CD: OIDC-провайдер GitHub, роль `dwellio-ci-github` з політикою `dwellio-ci-deploy` і SSM-документ `dwellio-deploy`, і з Дня 25 — алерт M3: 2 правила EventBridge (`dwellio-m3-ec2` у регіоні, `dwellio-m3-iam` у `us-east-1`), 2 топіки SNS `dwellio-security-alerts` з email-підпискою й політикою (усього 34 ресурси). **Жодних** `aws_iam_user` / `aws_iam_access_key`.
 
 ```bash
 make tf-bootstrap-apply
 ```
 
 - [ ] Підтвердити підписку на листи AWS Budgets, якщо прийде запит.
+- [ ] Підтвердити **дві** підписки SNS `dwellio-security-alerts` (регіон і `us-east-1`) — без кліку в листі алерт M3 мовчить.
 - [ ] Billing → Budgets: видно `dwellio-net-spend` ($1, після кредитів) і `dwellio-credit-burn` (до вирахування кредитів).
 
 State bootstrap лежить локально в `terraform/bootstrap/terraform.tfstate` (у `.gitignore`). Секретів у ньому немає; якщо його втратити, ресурси повертаються через `terraform import`.
@@ -150,7 +151,28 @@ docker run --rm -it -u $(id -u):$(id -g) -e HOME=/tmp -v ~/.aws:/tmp/.aws amazon
 1. змінити `user_data` наявного інстансу або запустити новий з роллю `dwellio-prod-instance` і скриптом, що відправить секрети назовні;
 2. `CreateRole` / `UpdateAssumeRolePolicy` з довірою до **чужого** акаунта. Boundary обмежує, *що* роль може, але не *кому* вона довіряє — і такий доступ переживе відкликання сесії deployer.
 
-У IAM немає умови на вміст trust policy, тож закрити це можна лише рівнем вище: SCP в AWS Organizations (недоступно на Free Plan; `Deny iam:CreateRole/UpdateAssumeRolePolicy`, якщо principal не з організації) або алертом CloudTrail → EventBridge на ці виклики (тиждень 5). До того — захищаємо саму сесію deployer: `aws login` + MFA для людини, OIDC з прив'язкою до репозиторію й гілки для CI (День 17), короткі сесії.
+У IAM немає умови на вміст trust policy, тож закрити це можна лише рівнем вище: SCP в AWS Organizations (недоступно на Free Plan; `Deny iam:CreateRole/UpdateAssumeRolePolicy`, якщо principal не з організації) або алертом CloudTrail → EventBridge на ці виклики. Плюс захищаємо саму сесію deployer: `aws login` + MFA для людини, OIDC з прив'язкою до репозиторію й гілки для CI (День 17), короткі сесії.
+
+### Алерт M3 (День 25, `terraform/bootstrap/security_alerts.tf`)
+
+Детективний контроль замість недоступного SCP: EventBridge ловить write-події CloudTrail і шле лист на `alert_email`.
+
+| Правило | Регіон | Події |
+|---|---|---|
+| `dwellio-m3-ec2` | регіон стеку | `RunInstances`, `ModifyInstanceAttribute`, `AssociateIamInstanceProfile`, `ReplaceIamInstanceProfileAssociation` |
+| `dwellio-m3-iam` | `us-east-1` (IAM глобальний — його події лише там) | `UpdateAssumeRolePolicy`, `CreateRole`, `PutRolePolicy`, `AttachRolePolicy`, `AddRoleToInstanceProfile`, `CreateOpenIDConnectProvider` |
+
+- **Вартість — $0:** write-події CloudTrail приходять у default bus EventBridge без trail; SNS email — у Free Tier.
+- **Хто може вимкнути:** лише `dwellio-owner`. У deployer і CI-ролі немає жодної дії `events:*` / `sns:*`, а імена не мають префікса `dwellio-prod-`, на який розраховані їхні права.
+- **Шум прийнято свідомо:** власний `make tf-apply` теж дає листи. У листі — `eventName`, ARN виконавця, IP і user agent: звірити з тим, чи деплоїв ти сам.
+- **Чого не бачить:** read-події (`ssm:GetParameter` — саме читання секрету) у EventBridge без trail не потрапляють; trail з read-подіями — платний за обсягом. Ловимо крок *до* читання: новий інстанс, user_data, роль, trust.
+
+**Неочікуваний лист — що робити:**
+
+1. Відкликати всі активні сесії ролі (з консолі `dwellio-owner`): IAM → Roles → `dwellio-terraform-deployer` (або `dwellio-ci-github`) → *Revoke active sessions*. Це додає inline-політику `AWSRevokeOlderSessions` з `Deny` на сесії, видані раніше.
+2. Перевірити trust policy всіх ролей `dwellio-*`: чи немає чужого `Principal`. Зайве — видалити роль.
+3. Перевірити інстанси й `user_data` (`aws ec2 describe-instance-attribute --attribute userData`); чужий інстанс — `terminate`.
+4. Ротувати секрети в Parameter Store (`/dwellio/prod/*`: ключ Anthropic, `APP_KEY`, паролі БД) і ключі в консолях провайдерів AI.
 
 ## 8. Підсумковий чеклист (DoD Дня 15)
 

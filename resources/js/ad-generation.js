@@ -9,6 +9,11 @@
  *  - нова спроба (`attempt`) → очищаємо текст попередньої.
  * Стан з'єднання видно завжди (бейдж), бо «тихий» обрив виглядає як зависання генерації.
  * Весь текст виводиться лише через textContent: відповідь LLM — недовірені дані.
+ *
+ * Перезавантаження сторінки (known issue Дня 10, закрито на Дні 25): `{ad, meta}` активної генерації лежить
+ * у sessionStorage, і після reload сесія відновлюється. Чому sessionStorage, а не localStorage: живе лише
+ * в цій вкладці й зникає з її закриттям; токен відкриває одну генерацію й прибирається, щойно вона
+ * завершилась. XSS прочитав би токен і з пам'яті JS, тож нової поверхні атаки це майже не додає.
  */
 import Echo from 'laravel-echo';
 import Pusher from 'pusher-js';
@@ -38,6 +43,49 @@ const WS_STATES = {
 const NOTICE_STYLES = {
     warning: 'border-amber-300 bg-amber-50 text-amber-900',
     error: 'border-red-300 bg-red-50 text-red-900',
+};
+
+const STORAGE_PREFIX = 'dwellio:ad:';
+
+/** sessionStorage може бути вимкнений (приватний режим, політика браузера): тоді просто без відновлення. */
+const pending = {
+    key(listingId) {
+        return `${STORAGE_PREFIX}${listingId}`;
+    },
+    save(listingId, ad, meta) {
+        try {
+            sessionStorage.setItem(this.key(listingId), JSON.stringify({
+                ad: { id: ad.id, channel: ad.channel },
+                meta: { access_token: meta.access_token, token_header: meta.token_header, auth_endpoint: meta.auth_endpoint },
+            }));
+        } catch {
+            // без відновлення після reload — генерація однаково працює
+        }
+    },
+    load(listingId) {
+        try {
+            const raw = sessionStorage.getItem(this.key(listingId));
+            if (raw === null) {
+                return null;
+            }
+            const { ad, meta } = JSON.parse(raw);
+            if (typeof ad?.id === 'string' && typeof ad?.channel === 'string'
+                && typeof meta?.access_token === 'string' && typeof meta?.token_header === 'string') {
+                return { ad, meta };
+            }
+        } catch {
+            // зіпсований запис — нижче прибираємо
+        }
+        this.clear(listingId);
+        return null;
+    },
+    clear(listingId) {
+        try {
+            sessionStorage.removeItem(this.key(listingId));
+        } catch {
+            // нічого прибирати
+        }
+    },
 };
 
 function hoursUntil(seconds) {
@@ -108,6 +156,15 @@ export function mountAdGenerator(root) {
         button.addEventListener('click', () => start(button.dataset.platform));
     }
 
+    // Сторінку перезавантажили посеред генерації: підхоплюємо її замість «тиші» до кінця.
+    const resumed = pending.load(listingId);
+    if (resumed !== null) {
+        ui.busy(true);
+        ui.status('Відновлюю генерацію після перезавантаження…');
+        session = new GenerationSession(resumed.ad, resumed.meta, ui, () => pending.clear(listingId));
+        session.snapshot();
+    }
+
     async function start(platform) {
         session?.finish();
         session = null;
@@ -133,7 +190,8 @@ export function mountAdGenerator(root) {
 
         const { data, meta } = await res.json();
         ui.status('У черзі…');
-        session = new GenerationSession(data, meta, ui);
+        pending.save(listingId, data, meta);
+        session = new GenerationSession(data, meta, ui, () => pending.clear(listingId));
     }
 
     async function rejectRequest(res) {
@@ -206,10 +264,12 @@ function makeEcho(meta) {
 }
 
 class GenerationSession {
-    constructor(ad, meta, ui) {
+    /** @param {() => void} onDone генерація завершилась (або зникла): токен більше не потрібен — прибрати з sessionStorage */
+    constructor(ad, meta, ui, onDone = () => {}) {
         this.ad = ad;
         this.meta = meta;
         this.ui = ui;
+        this.onDone = onDone;
         this.attempt = 0;
         this.seq = 0;
         this.broken = false;
@@ -323,6 +383,7 @@ class GenerationSession {
         // Далі опитувати марно — без цього сторінка смикала GET кожні 3–10 с назавжди (День 13).
         if (res?.status === 404) {
             this.finish();
+            this.onDone();
             this.ui.text('', '');
             this.ui.notice('gone', 'error', 'Генерацію не знайдено: можливо, квартиру знято з публікації.');
             this.ui.status('');
@@ -342,11 +403,13 @@ class GenerationSession {
 
         if (data.status === 'completed') {
             this.finish();
+            this.onDone();
             this.ui.text(data.title ?? '', data.body ?? '');
             this.ui.copyable(true);
             this.ui.status(`Готово · ${data.model} · спроб: ${data.attempt}`);
         } else if (data.status === 'failed') {
             this.finish();
+            this.onDone();
             this.ui.text('', '');
             const message = `Не вдалося згенерувати: ${FAILURE_TEXT[data.failure_code] ?? data.failure_code}`;
             if (data.failure_code === 'budget_exceeded') {

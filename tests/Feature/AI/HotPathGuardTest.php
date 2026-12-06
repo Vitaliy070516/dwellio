@@ -150,6 +150,23 @@ it('does not count an exhausted token budget as a provider failure', function ()
         ->and($guard->circuitState('query_embedding'))->toBe(CircuitState::Closed);
 });
 
+it('frees the half-open probe when the probe is stopped by an exhausted budget (Day 25 review)', function (): void {
+    $guard = guard(threshold: 1, open: 30);
+    $calls = 0;
+    attempt($guard, failingCall($calls));
+    $this->travel(31)->seconds();
+
+    // Проба наштовхнулась на бюджет: провайдера не кликали, тож вироку немає — і замок проби вільний.
+    $budget = attempt($guard, static fn () => throw new TokenBudgetExceededException(AiPurpose::Embeddings, 3600));
+
+    // Наступний запит одразу стає пробою, а не чекає TTL замка з відмовою circuit_open.
+    $result = $guard->call('query_embedding', 3, static fn (): string => 'alive', reject());
+
+    expect($budget)->toBeInstanceOf(TokenBudgetExceededException::class)
+        ->and($result)->toBe('alive')
+        ->and($guard->circuitState('query_embedding'))->toBe(CircuitState::Closed);
+});
+
 it('rejects instantly when every bulkhead slot of the instance is busy', function (): void {
     $guard = guard(slots: 2);
     $calls = 0;

@@ -2,7 +2,7 @@
 SAIL := ./vendor/bin/sail
 
 .DEFAULT_GOAL := help
-.PHONY: help up up-ollama up-obs up-workers up-all down test stan pint pint-check artisan shell composer check test-js queue-setup worker worker-generation workers-restart reverb-logs build reindex ai-usage search-eval search-bench search-stats openapi openapi-check demo-up demo-url demo-check demo-down tf-fmt tf-validate aws-login aws-whoami tf-bootstrap-plan tf-bootstrap-apply tf-init tf-plan tf-apply tf-destroy prod-build prod-up prod-migrate prod-seed prod-down prod-ps prod-logs prod-stats prod-smoke prod-push prod-backup restore-drill prod-restore backup-list restore-drill-s3 obs-check secrets-test k8s-cluster k8s-secrets k8s-images k8s-deploy k8s-seed k8s-smoke k8s-status k8s-validate k8s-load-up k8s-load-down load-search load-crud load-generation load-hpa k8s-stop k8s-delete
+.PHONY: help up up-ollama up-obs up-workers up-all down test stan pint pint-check artisan shell composer check test-js queue-setup worker worker-generation workers-restart reverb-logs build reindex ai-usage search-eval search-bench search-stats openapi openapi-check demo-up demo-url demo-check demo-down tf-fmt tf-validate aws-login aws-whoami tf-bootstrap-plan tf-bootstrap-apply tf-init tf-plan tf-apply tf-destroy prod-build prod-up prod-migrate prod-seed prod-down prod-ps prod-logs prod-stats prod-smoke prod-push prod-backup restore-drill prod-restore backup-list backup-pull restore-drill-s3 obs-check secrets-test k8s-cluster k8s-secrets k8s-images k8s-deploy k8s-seed k8s-smoke k8s-status k8s-validate k8s-load-up k8s-load-down load-search load-crud load-generation load-hpa k8s-stop k8s-delete
 
 help: ## Список команд
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-12s\033[0m %s\n",$$1,$$2}'
@@ -72,11 +72,11 @@ search-bench: ## SQL-гілки пошуку на ~30k рядків в одно�
 search-stats: ## Hit rate кешів пошуку за сьогодні (розбір запиту LLM і ембединг)
 	$(SAIL) artisan search:cache-stats
 
-openapi: ## Згенерувати docs/openapi.json з коду (Scramble); закомітити разом зі зміною API
-	$(SAIL) artisan scramble:export
+openapi: ## Згенерувати docs/openapi.json з коду (Scramble, кирилиця читабельна, без escape-послідовностей); закомітити разом зі зміною API
+	$(SAIL) artisan openapi:export
 
 openapi-check: ## Чи збігається закомічена специфікація з кодом (те саме, що в CI)
-	$(SAIL) artisan scramble:export
+	$(SAIL) artisan openapi:export
 	git diff --exit-code -- docs/openapi.json
 
 # ---- Публічне демо через Cloudflare Tunnel (День 12) ----
@@ -175,7 +175,17 @@ tf-plan: ## Prod: plan у файл (apply застосує саме його)
 tf-apply: ## Prod: застосувати збережений план
 	$(call TF_AWS,$(AWS_PROFILE_TF),envs/prod) apply -input=false prod.tfplan
 
-tf-destroy: ## Prod: згорнути все після демо (FinOps). State і бюджети з bootstrap лишаються
+# Бакет бекапів — частина prod-стеку з force_destroy (демо має згортатися в $0), тож destroy стирає й дампи.
+# Свідоме рішення (День 25), а не недогляд: для справжнього проду — бакет у bootstrap з prevent_destroy,
+# Object Lock і реплікою в інший акаунт. Тут — запобіжник від випадкового destroy: треба ввести ім'я бакета
+# (або CONFIRM=<бакет> у скриптах), а підказка нагадує забрати копію через `make backup-pull`.
+tf-destroy: ## Prod: згорнути все після демо (FinOps), РАЗОМ із бекапами в S3. Спершу make backup-pull
+	$(NEED_BUCKET)
+	@if [ "$(CONFIRM)" != "$(BACKUP_BUCKET)" ]; then \
+		echo "destroy видалить бакет s3://$(BACKUP_BUCKET) з УСІМА дампами. Копія локально: make backup-pull"; \
+		printf "Введіть ім'я бакета для підтвердження: "; read answer; \
+		[ "$$answer" = "$(BACKUP_BUCKET)" ] || { echo "Скасовано."; exit 1; }; \
+	fi
 	$(call TF_AWS,$(AWS_PROFILE_TF),envs/prod) destroy -input=false
 
 # ---- Прод-стек (День 16): той самий compose.prod.yaml, що й на EC2 — локальна перевірка перед деплоєм ----
@@ -246,6 +256,12 @@ NEED_BUCKET = @test -n "$(BACKUP_BUCKET)" || { echo "BACKUP_BUCKET unknown: no t
 backup-list: ## Бекапи в S3 (профіль dwellio-tf: лише перелік): make backup-list
 	$(NEED_BUCKET)
 	$(AWS_CLI) s3 ls --recursive --profile $(p) s3://$(BACKUP_BUCKET)/pg_dump/
+
+backup-pull: p = $(AWS_PROFILE_ADMIN)
+backup-pull: ## Скопіювати всі дампи з S3 у backups/s3/ (перед tf-destroy; профіль власника — deployer дампи не читає)
+	$(NEED_BUCKET)
+	@mkdir -p backups/s3 && chmod 700 backups
+	$(AWS_DOCKER) -v $(CURDIR)/backups/s3:/out $(AWS_IMAGE) s3 sync --profile $(p) s3://$(BACKUP_BUCKET)/pg_dump/ /out/pg_dump/
 
 restore-drill-s3: p = $(AWS_PROFILE_ADMIN)
 restore-drill-s3: ## Завантажити дамп і маніфест з S3 у backups/s3/ і прогнати drill: make restore-drill-s3 key=…

@@ -26,6 +26,9 @@ final class FakeTextStreamClient implements TextStreamClient
     /** @var list<array{chunks: list<string>, reason: FinishReason, failure: ?Throwable}> */
     private array $scenarios = [];
 
+    /** Див. FakeEmbeddingClient::HISTORY_LIMIT: промпти — кілобайти кожен, історія не має рости вічно. */
+    public const int HISTORY_LIMIT = 100;
+
     /** @var list<array{instructions: string, prompt: string, max_tokens: int}> */
     private array $calls = [];
 
@@ -59,7 +62,7 @@ final class FakeTextStreamClient implements TextStreamClient
         return $this;
     }
 
-    /** @return list<array{instructions: string, prompt: string, max_tokens: int}> */
+    /** @return list<array{instructions: string, prompt: string, max_tokens: int}> останні HISTORY_LIMIT викликів */
     public function calls(): array
     {
         return $this->calls;
@@ -68,6 +71,9 @@ final class FakeTextStreamClient implements TextStreamClient
     public function stream(string $instructions, string $prompt, int $maxTokens): Generator
     {
         $this->calls[] = ['instructions' => $instructions, 'prompt' => $prompt, 'max_tokens' => $maxTokens];
+        if (count($this->calls) > self::HISTORY_LIMIT) {
+            array_shift($this->calls);
+        }
 
         $scenario = array_shift($this->scenarios)
             ?? ['chunks' => mb_str_split(self::DEFAULT_TEXT, 16), 'reason' => FinishReason::Stop, 'failure' => null];

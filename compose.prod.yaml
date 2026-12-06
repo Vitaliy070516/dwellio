@@ -53,6 +53,11 @@ x-app: &app
         # Браузер → Reverb: той самий origin, що й сторінка (wss://<домен>/app/... через Caddy).
         REVERB_CLIENT_HOST: ''
         REVERB_ALLOWED_ORIGINS: '${APP_DOMAIN:-localhost}'
+        # Стеля з'єднань на процес Reverb (День 25, scripts/reverb-soak.sh): ≈ 20 КБ на з'єднання поверх ≈ 70 МБ бази.
+        # Без неї (за замовчуванням — без ліміту) хвиля вкладок дотиснула б mem_limit 128m до OOM-kill, і впали б
+        # УСІ стріми генерацій. 1 000 × 20 КБ = 20 МБ: з запасом під mem_limit; понад стелю — pusher:error 4004,
+        # а фронт дочитає результат через GET (WebSocket — лише швидкий канал).
+        REVERB_APP_MAX_CONNECTIONS: '1000'
         # Caddy передає справжній IP через FastCGI (REMOTE_ADDR) — X-Forwarded-* не довіряємо нікому.
         TRUSTED_PROXIES: ''
         # JSON у stderr → `docker logs` → Loki (День 19). Файлів логів у контейнері немає.

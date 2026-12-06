@@ -90,6 +90,7 @@ async function startGeneration(postResponse = jsonResponse(202, { data: AD, meta
 
 beforeEach(() => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    sessionStorage.clear();
     echo.instances.length = 0;
     snapshots = [];
     loadFixture('listing');
@@ -289,4 +290,95 @@ it('renders LLM output as text, never as HTML', async () => {
 
     expect($('#ad-result img, #ad-result b, #ad-result script')).toBeNull();
     expect($('#ad-title').textContent).toBe('<b>x</b>');
+});
+
+/*
+ * Перезавантаження сторінки посеред генерації (known issue Дня 10, закрито на Дні 25).
+ * «Reload» у тесті = новий DOM з фікстури + новий mountAdGenerator; sessionStorage переживає його, як у браузері.
+ */
+describe('resume after page reload', () => {
+    const STORAGE_KEY = 'dwellio:ad:7';
+
+    function reload() {
+        loadFixture('listing');
+        mountAdGenerator($('#ad-generator'));
+    }
+
+    it('keeps only the ad id, channel and token of the active generation', async () => {
+        await startGeneration();
+
+        expect(JSON.parse(sessionStorage.getItem(STORAGE_KEY))).toEqual({
+            ad: { id: AD.id, channel: AD.channel },
+            meta: { access_token: 'secret-token', token_header: 'X-Ad-Token', auth_endpoint: META.auth_endpoint },
+        });
+    });
+
+    it('re-subscribes with the same token and takes a snapshot at once', async () => {
+        await startGeneration();
+        const before = getCalls().length;
+
+        reload();
+        await flush();
+
+        const ws = currentEcho();
+        expect(echo.instances).toHaveLength(2);
+        expect(ws.channelName).toBe(AD.channel);
+        expect(ws.options.auth.headers['X-Ad-Token']).toBe('secret-token');
+        // Знімок одразу, а не через 3 с опитування: стрім до reload уже втрачено.
+        expect(getCalls().length).toBe(before + 1);
+        expect(getCalls().at(-1)[1].headers['X-Ad-Token']).toBe('secret-token');
+        expect($('[data-platform="olx"]').disabled).toBe(true);
+
+        // Далі — звичайний стрім: нова спроба після reload дописується як завжди.
+        ws.emit('.ad.started', { attempt: 1 });
+        ws.emit('.ad.chunk', { attempt: 1, seq: 1, text: 'Після reload' });
+        expect($('#ad-body').textContent).toBe('Після reload');
+    });
+
+    it('shows the result that finished while the page was reloading and forgets the token', async () => {
+        await startGeneration();
+        snapshots.push(adSnapshot({ status: 'completed', title: 'Готово', body: 'Поки сторінка вантажилась' }));
+
+        reload();
+        await flush();
+
+        expect($('#ad-title').textContent).toBe('Готово');
+        expect($('[data-platform="olx"]').disabled).toBe(false);
+        expect(sessionStorage.getItem(STORAGE_KEY)).toBeNull();
+    });
+
+    it.each([
+        ['failed', () => adSnapshot({ status: 'failed', failure_code: 'timeout' })],
+        ['gone', () => new Response('', { status: 404 })],
+    ])('forgets the token when the generation ends: %s', async (_, response) => {
+        await startGeneration();
+        snapshots.push(response());
+        currentEcho().emit('.ad.failed');
+        await flush();
+
+        expect(sessionStorage.getItem(STORAGE_KEY)).toBeNull();
+    });
+
+    it('ignores and removes a corrupted entry', async () => {
+        sessionStorage.setItem(STORAGE_KEY, '{"ad":{"id":1}}');
+
+        reload();
+        await flush();
+
+        expect(echo.instances).toHaveLength(0);
+        expect(sessionStorage.getItem(STORAGE_KEY)).toBeNull();
+        expect($('[data-platform="olx"]').disabled).toBe(false);
+    });
+
+    it('still generates when sessionStorage is unavailable (private mode, policy)', async () => {
+        const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+            throw new DOMException('QuotaExceededError');
+        });
+
+        await startGeneration();
+        currentEcho().emit('.ad.chunk', { attempt: 1, seq: 1, text: 'Працює' });
+
+        expect($('#ad-body').textContent).toBe('Працює');
+        setItem.mockRestore();
+    });
 });

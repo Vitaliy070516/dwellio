@@ -35,10 +35,10 @@ it('stops calling the embedding provider once the circuit is open and serves tex
         app(SearchListings::class)->handle($query);
     }
 
-    $before = count(fakeEmbeddingClient()->embeddedTexts());
+    $before = fakeEmbeddingClient()->callCount();
     $result = app(SearchListings::class)->handle('тиха квартира');
 
-    expect(count(fakeEmbeddingClient()->embeddedTexts()))->toBe($before)
+    expect(fakeEmbeddingClient()->callCount())->toBe($before)
         ->and($result->mode)->toBe(SearchMode::TextOnly)
         ->and($result->embeddingFailure)->toBe(DegradationReason::ProviderUnavailable)
         ->and($result->listings[0]->id)->toBe($match->id);
@@ -50,11 +50,11 @@ it('stops calling the LLM parser once its circuit is open', function (): void {
 
     fakeLlm()->failNextWith(new StructuredOutputFailedException('timeout'));
     app(SearchListings::class)->handle('перший запит');
-    $prompts = count(fakeLlm()->prompts());
+    $prompts = fakeLlm()->callCount();
 
     $result = app(SearchListings::class)->handle('другий запит');
 
-    expect(count(fakeLlm()->prompts()))->toBe($prompts)
+    expect(fakeLlm()->callCount())->toBe($prompts)
         ->and($result->query->parsedByLlm)->toBeFalse()
         ->and($result->query->failure)->toBe(DegradationReason::ProviderUnavailable);
 });

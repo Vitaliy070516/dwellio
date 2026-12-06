@@ -67,6 +67,13 @@ final readonly class HotPathGuard
         try {
             $result = $call();
         } catch (TokenBudgetExceededException $e) {
+            // Провайдера не кликали (бюджет перевіряється до мережі): вироку немає, але й проба не відбулась.
+            // Без releaseProbe замок проби жив би до TTL (таймаут + 2 с), і весь цей час пошук відмовляв би
+            // з circuit_open, навіть коли провайдер давно ожив ([review] День 25).
+            if ($permit === CircuitState::HalfOpen) {
+                $this->breaker->releaseProbe($name);
+            }
+
             throw $e;
         } catch (Throwable $e) {
             $this->breaker->recordFailure($name, $permit);

@@ -8,7 +8,7 @@ use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 /*
  * Swagger UI і закомічена специфікація. Що вона збігається з кодом, перевіряє окремий крок CI
- * (`scramble:export` + `git diff`); тут — інваріанти самого файла, які легко зламати ручною правкою.
+ * (`openapi:export` + `git diff`); тут — інваріанти самого файла, які легко зламати ручною правкою.
  */
 
 /** @return array<string, mixed> */
@@ -72,4 +72,11 @@ it('lists every ErrorCode in the Problem schema', function (): void {
     $codes = committedSpec()['components']['schemas']['Problem']['properties']['code']['enum'];
 
     expect($codes)->toBe(array_map(static fn (ErrorCode $c): string => $c->value, ErrorCode::cases()));
+});
+
+it('keeps Cyrillic readable in the committed spec: no \u-escapes, so PR diffs show real text (Day 25)', function (): void {
+    $raw = (string) file_get_contents(base_path(ApiDocsController::SPEC_PATH));
+
+    expect($raw)->not->toMatch('/\\\\u04[0-9a-f]{2}/i')
+        ->and($raw)->toContain('квартир');
 });

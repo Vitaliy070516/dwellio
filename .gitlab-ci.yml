@@ -79,7 +79,7 @@ openapi:
   extends: .pgsql
   script:
     - php artisan migrate --force --no-interaction
-    - php artisan scramble:export
+    - php artisan openapi:export
     - git diff --exit-code -- docs/openapi.json || { echo "docs/openapi.json is stale - run 'make openapi' and commit"; exit 1; }
 
 pest:

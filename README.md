@@ -263,10 +263,12 @@ make check
 
 Тести покривають неочевидні збої: падіння LLM посеред стріму, невалідний JSON від моделі, обрив з'єднання без фінальної події, дублікати повідомлень у черзі, недоступність RabbitMQ і Reverb, вичерпаний бюджет токенів.
 
+Довгоживучі процеси перевірено окремо (День 25): тест пам'яті воркера проганяє 200 Job-ів шляхом `queue:work` і вимагає приросту < 1 КБ/Job (виміряно 0; витік історії Fake-клієнтів давав 3 КБ/Job), а `scripts/reverb-soak.sh` — 15 хвиль по 1 000 WebSocket-з'єднань: пам'ять Reverb виходить на плато 89.6 МБ, звідси стеля `REVERB_APP_MAX_CONNECTIONS=1000` під ліміт 128 МБ. Паралельний дублікат повідомлення, поки перша копія ще стрімить, повертається в чергу без виклику LLM (`WithoutOverlapping`).
+
 ## Інфраструктура
 
 - **Terraform** ([`terraform/`](terraform)): VPC з однією публічною підмережею без NAT, Security Group лише 80/443 (доступ адміністратора — SSM Session Manager, без SSH), EC2 `t3.small` з IMDSv2 і зашифрованим gp3 ([ADR-006](docs/adr/006-ec2-instance-size.md): RAM процесів виміряно, 1 ГБ не вистачає), Elastic IP, приватний S3-бакет для `pg_dump` (versioning, SSE, lifecycle 30 днів, TLS-only), IAM-роль інстансу з правом лише **писати** бекапи. Remote state — S3 з нативним lock-файлом.
-- **Bootstrap акаунта** ([`terraform/bootstrap`](terraform/bootstrap)) — окремий стек, який переживає `destroy` проду: state-бакет (`prevent_destroy`), два бюджети (net-витрати $1 і швидкість витрати кредитів — бюджет за замовчуванням рахує після кредитів і на Free Plan мовчить), IAM-політика Terraform з least privilege і **permissions boundary** (право `CreateRole` без стелі = ескалація до адміна). Доступ — лише `aws login` + MFA, жодних access keys.
+- **Bootstrap акаунта** ([`terraform/bootstrap`](terraform/bootstrap)) — окремий стек, який переживає `destroy` проду: state-бакет (`prevent_destroy`), два бюджети (net-витрати $1 і швидкість витрати кредитів — бюджет за замовчуванням рахує після кредитів і на Free Plan мовчить), IAM-політика Terraform з least privilege і **permissions boundary** (право `CreateRole` без стелі = ескалація до адміна). Доступ — лише `aws login` + MFA, жодних access keys. Те, чого IAM не закриває без AWS Organizations (deployer може дістатися секретів через новий інстанс, `user_data` або trust ролі), ловить алерт CloudTrail → EventBridge → email за $0.
 
 ```bash
 make tf-validate

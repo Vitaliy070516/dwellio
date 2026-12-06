@@ -22,8 +22,13 @@ final class FakeStructuredOutputClient implements StructuredOutputClient
 
     private ?Throwable $nextFailure = null;
 
+    /** Див. FakeEmbeddingClient::HISTORY_LIMIT: обмежена історія замість витоку в довгоживучому процесі. */
+    public const int HISTORY_LIMIT = 100;
+
     /** @var list<string> */
     private array $prompts = [];
+
+    private int $calls = 0;
 
     /**
      * @param  int  $latencyMs  штучна затримка кожного виклику (навантажувальні тести, AI_FAKE_LATENCY_MS)
@@ -48,15 +53,25 @@ final class FakeStructuredOutputClient implements StructuredOutputClient
         return $this;
     }
 
-    /** @return list<string> */
+    /** @return list<string> останні HISTORY_LIMIT промптів */
     public function prompts(): array
     {
         return $this->prompts;
     }
 
+    /** Усього викликів generate() за життя процесу. */
+    public function callCount(): int
+    {
+        return $this->calls;
+    }
+
     public function generate(string $instructions, string $prompt, Closure $schema): StructuredOutput
     {
         $this->prompts[] = $prompt;
+        $this->calls++;
+        if (count($this->prompts) > self::HISTORY_LIMIT) {
+            array_shift($this->prompts);
+        }
 
         if ($this->nextFailure !== null) {
             $failure = $this->nextFailure;
