@@ -116,7 +116,7 @@ make k8s-load-down
 - `k8s-load-up` — overlay `loadtest`: `DEMO_MODE=false`, ліміти «на IP» і денні бюджети токенів фактично зняті (k6 б'є з одного IP; інакше міряли б rate limiter). `OVERLAY=loadtest-io` — те саме плюс `AI_FAKE_LATENCY_MS=400` (Fake-AI «чекає на мережу»).
 - Сценарії: `load-search` (`MODE=cached|uncached|mixed`), `load-crud`, `load-generation`, `load-hpa` (+ 6 хв запису scale-down). `STAGES` — сходинки цільового RPS `тривалість:rps,…` (open model, `ramping-arrival-rate`).
 - Результати — `loadtest/results/<UTC>-<сценарій>/` (у `.gitignore`): `summary.txt`, `*-summary.json`, `k6.csv.gz` (кожен запит), `watch.csv`.
-- **Унікальні запити забивають Redis** (`MODE=uncached`): ≈ 33 КБ на запит, `noeviction` → після ~3 000 запитів 500 на пошуку й генерації. `k8s-load-down` чистить ключі `search:qvec:*` / `search:parsed:*` і скидає глобальну денну стелю генерацій (k6 зараховує всі свої 202, і після повернення демо-ліміту 50/добу smoke отримав би 429).
+- ~~**Унікальні запити забивають Redis**~~ (`MODE=uncached`): виправлено на Дні 24 — кеш пошуку в окремому `redis-cache` з `allkeys-lru` (ADR-008), вектор — float32 ≈ 5 КБ. Переповнення кешу = витіснення, а не 500. `k8s-load-down` робить `FLUSHDB` кешу (показує `evicted_keys`) і скидає глобальну денну стелю генерацій (k6 зараховує всі свої 202, і після повернення демо-ліміту 50/добу smoke отримав би 429).
 - Зафіксувати HPA на одному поді (ємність пода): `kubectl … patch hpa web --type merge -p '{"spec":{"maxReplicas":1}}'`. Повертає наступний `make k8s-deploy` / `k8s-load-up` (server-side apply забирає поле назад).
 
 ## 3. Compose → Kubernetes: що на що замінилось

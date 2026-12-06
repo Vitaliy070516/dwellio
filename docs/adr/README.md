@@ -14,6 +14,7 @@
 | [005](005-reverb-streaming-from-worker.md) | Reverb і стрімінг із воркера | Прийнято |
 | [006](006-ec2-instance-size.md) | `t3.small` проти `t3.micro` + swap для prod-light | Прийнято |
 | [007](007-aws-access-projects-model.md) | Доступ до AWS: Builder ID + ланцюжок ролей замість IAM-користувачів | Прийнято |
+| [008](008-redis-state-vs-cache.md) | Redis «стану» (`noeviction`) і Redis «кешу» (`allkeys-lru`) окремо | Прийнято |
 
 ## Шаблон
 
