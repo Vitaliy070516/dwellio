@@ -81,8 +81,11 @@ final class AIServiceProvider extends ServiceProvider
 
         $this->app->singleton(FakeEmbeddingClient::class, static fn (): FakeEmbeddingClient => new FakeEmbeddingClient(
             config()->integer('dwellio.ai.embeddings.dimensions'),
+            latencyMs: config()->integer('dwellio.ai.fake_latency_ms'),
         ));
-        $this->app->singleton(FakeStructuredOutputClient::class);
+        $this->app->singleton(FakeStructuredOutputClient::class, static fn (): FakeStructuredOutputClient => new FakeStructuredOutputClient(
+            latencyMs: config()->integer('dwellio.ai.fake_latency_ms'),
+        ));
         $this->app->singleton(FakeTextStreamClient::class);
 
         // singleton: декоратори безстанові, а Fake має накопичувати виклики між резолвами.

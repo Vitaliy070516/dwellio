@@ -1,0 +1,16 @@
+# Експеримент «гарячий шлях чекає на мережу» (День 23): той самий стенд, але Fake-ембединг і Fake-розбір
+# запиту відповідають за AI_FAKE_LATENCY_MS — як справжні Voyage / Claude Haiku (0.2–2 с).
+# Питання, на яке відповідає: чи помітить HPA за CPU, що php-fpm-воркери зайняті очікуванням?
+#   make k8s-load-up OVERLAY=loadtest-io
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../loadtest
+
+configMapGenerator:
+  - name: dwellio-config
+    behavior: merge
+    literals:
+      # Кожен некешований пошук = 2 виклики (розбір + ембединг) ≈ 0.8 с очікування на запит.
+      - AI_FAKE_LATENCY_MS=400

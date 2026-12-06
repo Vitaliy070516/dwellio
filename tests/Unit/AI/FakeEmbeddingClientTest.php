@@ -47,3 +47,17 @@ it('fails exactly once when told to, then recovers', function (): void {
     expect(fn () => $client->embed('текст'))->toThrow(EmbeddingFailedException::class, 'provider down')
         ->and($client->embed('текст')->dimensions())->toBe(8);
 });
+
+it('waits for the configured latency like a network call would', function (): void {
+    $started = hrtime(true);
+    (new FakeEmbeddingClient(8, latencyMs: 30))->embed('текст');
+
+    expect((hrtime(true) - $started) / 1e6)->toBeGreaterThanOrEqual(30.0);
+});
+
+it('answers immediately without configured latency', function (): void {
+    $started = hrtime(true);
+    (new FakeEmbeddingClient(8))->embed('текст');
+
+    expect((hrtime(true) - $started) / 1e6)->toBeLessThan(30.0);
+});

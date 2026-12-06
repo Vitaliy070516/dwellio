@@ -25,6 +25,13 @@ final class FakeStructuredOutputClient implements StructuredOutputClient
     /** @var list<string> */
     private array $prompts = [];
 
+    /**
+     * @param  int  $latencyMs  штучна затримка кожного виклику (навантажувальні тести, AI_FAKE_LATENCY_MS)
+     */
+    public function __construct(
+        private readonly int $latencyMs = 0,
+    ) {}
+
     /** @param  array<string, mixed>  $response */
     public function respondWith(array $response): self
     {
@@ -56,6 +63,10 @@ final class FakeStructuredOutputClient implements StructuredOutputClient
             $this->nextFailure = null;
 
             throw $failure;
+        }
+
+        if ($this->latencyMs > 0) {
+            usleep($this->latencyMs * 1000);
         }
 
         // Грубо 4 символи на токен: досить, щоб тести обліку бачили ненульові числа.

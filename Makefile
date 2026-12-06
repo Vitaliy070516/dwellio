@@ -2,7 +2,7 @@
 SAIL := ./vendor/bin/sail
 
 .DEFAULT_GOAL := help
-.PHONY: help up up-ollama up-obs up-workers up-all down test stan pint pint-check artisan shell composer check test-js queue-setup worker worker-generation workers-restart reverb-logs build reindex ai-usage search-eval search-stats openapi openapi-check demo-up demo-url demo-check demo-down tf-fmt tf-validate aws-login aws-whoami tf-bootstrap-plan tf-bootstrap-apply tf-init tf-plan tf-apply tf-destroy prod-build prod-up prod-migrate prod-seed prod-down prod-ps prod-logs prod-stats prod-smoke prod-push prod-backup restore-drill prod-restore backup-list restore-drill-s3 obs-check secrets-test k8s-cluster k8s-secrets k8s-images k8s-deploy k8s-seed k8s-smoke k8s-status k8s-validate k8s-stop k8s-delete
+.PHONY: help up up-ollama up-obs up-workers up-all down test stan pint pint-check artisan shell composer check test-js queue-setup worker worker-generation workers-restart reverb-logs build reindex ai-usage search-eval search-stats openapi openapi-check demo-up demo-url demo-check demo-down tf-fmt tf-validate aws-login aws-whoami tf-bootstrap-plan tf-bootstrap-apply tf-init tf-plan tf-apply tf-destroy prod-build prod-up prod-migrate prod-seed prod-down prod-ps prod-logs prod-stats prod-smoke prod-push prod-backup restore-drill prod-restore backup-list restore-drill-s3 obs-check secrets-test k8s-cluster k8s-secrets k8s-images k8s-deploy k8s-seed k8s-smoke k8s-status k8s-validate k8s-load-up k8s-load-down load-search load-crud load-generation load-hpa k8s-stop k8s-delete
 
 help: ## Список команд
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-12s\033[0m %s\n",$$1,$$2}'
@@ -52,7 +52,7 @@ worker: ## Воркер черги embeddings у laravel.test (queue:work; rabbi
 	$(SAIL) artisan queue:work rabbitmq --queue=embeddings --timeout=120
 
 worker-generation: ## Воркер черги generation у laravel.test (--timeout 270 > timeout Job-а 240 с)
-	$(SAIL) artisan queue:work rabbitmq --queue=generation --timeout=270
+	$(SAIL) artisan queue:work rabbitmq --queue=generation --timeout=270 --sleep=0.5
 
 workers-restart: ## М'який перезапуск воркерів після зміни коду (дочекаються поточних Job)
 	$(SAIL) artisan queue:restart
@@ -280,6 +280,8 @@ obs-check: ## promtool: конфіги Prometheus, правила алертів
 K8S_CTX = k3d-dwellio
 KUBECTL = kubectl --context $(K8S_CTX) -n dwellio
 K8S_URL ?= http://dwellio.localhost:8090
+# local | loadtest | loadtest-io (День 23). Застосовує k8s-deploy.
+OVERLAY ?= local
 
 k8s-cluster: ## Створити кластер k3d `dwellio` (Ingress на localhost:8090)
 	@if k3d cluster list dwellio >/dev/null 2>&1; then echo "кластер dwellio вже є (зупинено? k3d cluster start dwellio)"; \
@@ -299,13 +301,13 @@ k8s-images: prod-build ## Зібрати образи (git SHA), перетег�
 	@if $(KUBECTL) get deploy web >/dev/null 2>&1; then \
 		$(KUBECTL) rollout restart deploy/web deploy/reverb deploy/worker-embeddings deploy/worker-generation; fi
 
-k8s-deploy: ## kubectl apply --server-side -k overlays/local + Job міграцій + очікування rollout
+k8s-deploy: ## kubectl apply --server-side -k overlays/$(OVERLAY) (local) + Job міграцій + очікування rollout
 	$(KUBECTL) delete job dwellio-migrate --ignore-not-found
 	@# Server-side apply: злиття рахує API-сервер за власниками полів (managedFields). Client-side apply
 	@# порівнює з анотацією last-applied і вічно «змінює» volumeClaimTemplates StatefulSet-ів (знахідка Дня 22).
 	@# --force-conflicts: маніфести в Git — єдине джерело істини; replicas у web/воркерах не задано, тож
 	@# масштаб, який виставив HPA, ми не перехоплюємо.
-	kubectl --context $(K8S_CTX) apply --server-side --force-conflicts -k k8s/overlays/local
+	kubectl --context $(K8S_CTX) apply --server-side --force-conflicts -k k8s/overlays/$(OVERLAY)
 	$(KUBECTL) wait --for=condition=complete job/dwellio-migrate --timeout=300s
 	$(KUBECTL) rollout status deploy/web --timeout=180s
 	$(KUBECTL) rollout status deploy/reverb --timeout=120s
@@ -333,6 +335,32 @@ k8s-validate: ## Збірка обох overlay-ів, синхронність к
 	@if kubectl --context $(K8S_CTX) get namespace dwellio >/dev/null 2>&1; then \
 		kubectl --context $(K8S_CTX) apply --server-side --force-conflicts -k k8s/overlays/local --dry-run=server >/dev/null && echo "dry-run=server: OK"; fi
 	@echo "k8s-validate: OK"
+
+# --- Навантажувальні тести (День 23): k6 у контейнері + запис HPA у CSV, результати в loadtest/results/ ---
+# Сходинки RPS: make load-search MODE=uncached STAGES=30s:10,2m:40,30s:0
+load_env = $(if $(MODE),MODE=$(MODE)) $(if $(STAGES),STAGES=$(STAGES))
+
+k8s-load-up: ## Стенд для k6: overlay loadtest (без лімітів на IP, DEMO_MODE=false); OVERLAY=loadtest-io — з затримкою AI
+	$(MAKE) k8s-deploy OVERLAY=$(if $(filter-out local,$(OVERLAY)),$(OVERLAY),loadtest)
+
+k8s-load-down: ## Повернути overlays/local (ліміти й DEMO_MODE), скинути денну стелю генерацій і кеш пошуку від k6
+	$(MAKE) k8s-deploy OVERLAY=local
+	@# Глобальна денна стеля генерацій (ключ md5(ім'я лімітера . ключ)) рахувала всі 202 від k6: після
+	@# повернення демо-ліміту (50/добу) генерація була б закрита до кінця доби.
+	$(KUBECTL) exec deploy/web -c php-fpm -- php artisan tinker --execute 'Illuminate\Support\Facades\RateLimiter::clear(md5("ad-generation"."global"));'
+	$(KUBECTL) exec redis-0 -- sh -c "set -f; for p in *search:qvec:* *search:parsed:*; do redis-cli -n 1 --scan --pattern \$$p | xargs -r -n 500 redis-cli -n 1 unlink >/dev/null; done; redis-cli info memory | grep ^used_memory_human"
+
+load-search: ## k6: пошук, MODE=cached|uncached|mixed [STAGES=...]
+	scripts/loadtest.sh search $(load_env)
+
+load-crud: ## k6: create → show → update → list → delete [STAGES=...]
+	scripts/loadtest.sh crud $(load_env)
+
+load-generation: ## k6: генерація (Fake) до completed з опитуванням GET [STAGES=...]
+	scripts/loadtest.sh generation $(load_env)
+
+load-hpa: ## k6: змішаний трафік рампа → плато → спад + 6 хв запису scale-down HPA [STAGES=...]
+	TAIL_SECONDS=$${TAIL_SECONDS:-360} scripts/loadtest.sh hpa $(load_env)
 
 k8s-stop: ## Зупинити кластер (дані в томах лишаються; підняти — k3d cluster start dwellio)
 	k3d cluster stop dwellio

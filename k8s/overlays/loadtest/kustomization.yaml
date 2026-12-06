@@ -1,0 +1,30 @@
+# Навантажувальний стенд (День 23): той самий overlays/local, але без запобіжників, розрахованих на
+# людей. k6 б'є з ОДНОГО IP (контейнер у мережі k3d), тож ліміти «на IP» віддали б 429 уже на 11-му
+# запиті за хвилину — і ми б міряли rate limiter, а не застосунок.
+#   make k8s-load-up    — застосувати цей overlay
+#   make k8s-load-down  — повернути overlays/local (ліміти й DEMO_MODE назад)
+# Fake-драйвери AI успадковано з local: $0 за будь-яку кількість запитів.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../local
+
+configMapGenerator:
+  - name: dwellio-config
+    behavior: merge
+    literals:
+      # Сценарій CRUD пише квартири; на демо запис закрито (403 demo_read_only).
+      - DEMO_MODE=false
+      # Ліміти «на IP» і глобальна денна стеля генерацій — фактично вимкнено.
+      - SEARCH_RATE_PER_MINUTE=1000000
+      - GENERATION_RATE_PER_MINUTE=1000000
+      - GENERATION_RATE_PER_DAY=1000000
+      # Fake теж рахує «токени» (облік перевіряється як у проді): 500k на розбір запитів вичерпалися б
+      # за кілька тисяч некешованих пошуків, і далі ми міряли б деградований пошук без LLM.
+      - AI_BUDGET_EMBEDDINGS_DAILY=1000000000
+      - AI_BUDGET_QUERY_PARSING_DAILY=1000000000
+      - AI_BUDGET_GENERATION_DAILY=1000000000
+      # Без штучної затримки AI: міряємо чисту вартість PHP + PostgreSQL + Redis. Варіант із
+      # затримкою — overlays/loadtest-io.
+      - AI_FAKE_LATENCY_MS=0

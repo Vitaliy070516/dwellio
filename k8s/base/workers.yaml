@@ -84,7 +84,11 @@ spec:
       containers:
         - name: worker
           image: dwellio-app
-          args: [php, artisan, queue:work, rabbitmq, --queue=generation, --timeout=270, --max-jobs=200, --max-time=3600, --memory=128]
+          # --sleep=0.5 (День 23, k6): на порожній черзі queue:work спить між опитуваннями (за замовчуванням
+          # 3 с), і генерація стартувала із затримкою 0–3 с (p95 часу до completed — 3.3 с при миттєвому
+          # Fake-тексті). Людина чекає на результат, тож 2 basic.get/с на простійний воркер — дешева ціна.
+          # Ембединги — фонові, там лишається 3 с.
+          args: [php, artisan, queue:work, rabbitmq, --queue=generation, --timeout=270, --sleep=0.5, --max-jobs=200, --max-time=3600, --memory=128]
           envFrom:
             - configMapRef:
                 name: dwellio-config

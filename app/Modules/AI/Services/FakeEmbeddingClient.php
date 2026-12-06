@@ -21,9 +21,13 @@ final class FakeEmbeddingClient implements EmbeddingClient
 
     private ?Throwable $nextFailure = null;
 
+    /**
+     * @param  int  $latencyMs  штучна затримка кожного виклику (навантажувальні тести, AI_FAKE_LATENCY_MS)
+     */
     public function __construct(
         private readonly int $dimensions,
         private readonly string $model = 'fake-embedding',
+        private readonly int $latencyMs = 0,
     ) {}
 
     public function model(): string
@@ -45,6 +49,11 @@ final class FakeEmbeddingClient implements EmbeddingClient
         }
 
         $this->embedded[] = $text;
+
+        if ($this->latencyMs > 0) {
+            // Як мережевий виклик: процес чекає, CPU не витрачає.
+            usleep($this->latencyMs * 1000);
+        }
 
         return new Embedding($this->vectorFor($text), $this->model, inputTokens: max(1, intdiv(mb_strlen($text), 4)));
     }

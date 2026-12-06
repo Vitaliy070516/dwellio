@@ -176,7 +176,7 @@ services:
         mem_limit: 160m
     worker-generation:
         <<: *app
-        command: ['php', 'artisan', 'queue:work', 'rabbitmq', '--queue=generation', '--timeout=270', '--max-jobs=200', '--max-time=3600', '--memory=128']
+        command: ['php', 'artisan', 'queue:work', 'rabbitmq', '--queue=generation', '--timeout=270', '--sleep=0.5', '--max-jobs=200', '--max-time=3600', '--memory=128']
         depends_on:
             pgsql:
                 condition: service_healthy

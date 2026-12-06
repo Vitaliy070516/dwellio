@@ -97,7 +97,7 @@ services:
     worker-generation:
         profiles: ['workers']
         image: 'sail-8.4/app'
-        command: ['php', 'artisan', 'queue:work', 'rabbitmq', '--queue=generation', '--timeout=270', '--max-jobs=200', '--max-time=3600']
+        command: ['php', 'artisan', 'queue:work', 'rabbitmq', '--queue=generation', '--timeout=270', '--sleep=0.5', '--max-jobs=200', '--max-time=3600']
         environment:
             <<: *app-env
         volumes:

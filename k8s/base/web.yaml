@@ -55,8 +55,13 @@ spec:
                 name: dwellio-secrets
           resources:
             # requests — те, що scheduler резервує і від чого HPA рахує % CPU.
+            # 1000m — з вимірів k6 (День 23, docs/load-testing.md): под (php-fpm + Caddy) їсть ≈ 33m на
+            # RPS пошуку і впирається в pm.max_children=4 на ≈ 40 RPS при ≈ 1.4 ядра. Ціль HPA 70% від
+            # 1020m ≈ 710m ≈ 20 RPS = половина ємності пода: запас на сплеск, поки HPA реагує (15 с
+            # metrics-server + ≈ 15 с старт пода). Було 100m — HPA бачив 300–1100% уже на 10 RPS і
+            # завжди тримав максимум подів, а scheduler вважав, що 4 поди займають 0.5 ядра замість 5.6.
             requests:
-              cpu: 100m
+              cpu: 1000m
               memory: 160Mi
             # Ліміт пам'яті як mem_limit у Compose (4 воркери fpm × ~40 МБ + OPcache, fpm-pool.conf).
             # Ліміту CPU свідомо немає: CFS-throttling на сплесках дає p99-хвости гірші, ніж «сусід
@@ -70,11 +75,15 @@ spec:
               command: [fpm-healthcheck.sh]
             periodSeconds: 3
             failureThreshold: 20
-          # Liveness — лише «чи живий пул fpm», без Laravel і БД: падіння Postgres не має
+          # Liveness — лише «чи живий master php-fpm», без Laravel і БД: падіння Postgres не має
           # перезапускати php-fpm (рестарт БД не вилікує, а лавина рестартів — додасть проблем).
+          # TCP, а не fpm-healthcheck.sh (День 23, k6): ping обслуговує ВОРКЕР пулу, тож під
+          # перевантаженням (усі 4 зайняті) він стояв у черзі разом із запитами й таймаутив за 5 с —
+          # ще 2 такі провали, і kubelet перезапустив би php-fpm у розпал піку. З'єднання ж приймає ядро
+          # в backlog сокета master-а: відповідає, поки master живий, хоч би якою довгою була черга.
           livenessProbe:
-            exec:
-              command: [fpm-healthcheck.sh]
+            tcpSocket:
+              port: fastcgi
             periodSeconds: 10
             timeoutSeconds: 5
             failureThreshold: 3
@@ -112,13 +121,19 @@ spec:
               memory: 64Mi
           # Readiness — через увесь ланцюжок Caddy → php-fpm → Laravel (/up не ходить у БД):
           # под отримує трафік лише коли PHP реально відповідає.
+          # failureThreshold 6 (30 с), а не 2 (День 23, k6): /up стоїть у тій самій черзі php-fpm, що
+          # й запити. За 10 с перевантаження под ставав NotReady, Traefik лишався без endpoint-ів і
+          # віддавав 503 УСІМ — замість «повільно» виходило «лежить», а з кількома подами — доміно
+          # (вибулий под перекладає навантаження на сусідів). Readiness — не механізм скидання
+          # навантаження; від тривалого перевантаження рятує HPA (≈ 30–60 с), а мертвий под
+          # усе одно вибуде за 30 с.
           readinessProbe:
             httpGet:
               path: /up
               port: http
             periodSeconds: 5
             timeoutSeconds: 3
-            failureThreshold: 2
+            failureThreshold: 6
           livenessProbe:
             tcpSocket:
               port: http

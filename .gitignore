@@ -48,3 +48,6 @@ backend.hcl
 
 # Kubernetes: секрети локального кластера (make k8s-secrets)
 /k8s/overlays/local/secrets.env
+
+# Сирі результати k6 і CSV HPA (scripts/loadtest.sh). Зведення — у docs/load-testing.md.
+/loadtest/results/
