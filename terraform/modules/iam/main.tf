@@ -53,6 +53,37 @@ resource "aws_iam_role_policy" "backup_write" {
   policy = data.aws_iam_policy_document.backup_write.json
 }
 
+# Секрети застосунку (День 21): лише читання свого дерева. kms:Decrypt — лише через SSM
+# (ключ aws/ssm), тож роль не розшифрує нічого, що лежить поза Parameter Store.
+data "aws_iam_policy_document" "read_secrets" {
+  statement {
+    sid     = "ReadOwnSecrets"
+    actions = ["ssm:GetParametersByPath", "ssm:GetParameters"]
+    resources = [
+      "arn:aws:ssm:*:*:parameter${var.secrets_path}",
+      "arn:aws:ssm:*:*:parameter${var.secrets_path}/*",
+    ]
+  }
+
+  statement {
+    sid       = "DecryptViaSsmOnly"
+    actions   = ["kms:Decrypt"]
+    resources = ["*"]
+
+    condition {
+      test     = "StringLike"
+      variable = "kms:ViaService"
+      values   = ["ssm.*.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "read_secrets" {
+  name   = "read-secrets"
+  role   = aws_iam_role.instance.id
+  policy = data.aws_iam_policy_document.read_secrets.json
+}
+
 resource "aws_iam_instance_profile" "instance" {
   name = "${var.name}-instance"
   role = aws_iam_role.instance.name

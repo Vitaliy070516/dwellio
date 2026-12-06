@@ -17,3 +17,8 @@ variable "backup_prefix" {
   description = "Префікс, у який інстансу дозволено писати"
   type        = string
 }
+
+variable "secrets_path" {
+  description = "Дерево SSM Parameter Store із секретами застосунку (лише читання)"
+  type        = string
+}

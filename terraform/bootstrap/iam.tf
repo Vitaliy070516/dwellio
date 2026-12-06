@@ -230,6 +230,40 @@ data "aws_iam_policy_document" "deployer" {
     }
   }
 
+  # --- Секрети застосунку (День 21): SecureString у своєму дереві /dwellio/prod/*. Значення Terraform
+  # пише як write-only (value_wo) — у state їх немає. Describe* не підтримує обмеження за ресурсом.
+  statement {
+    sid = "ManageOwnParameters"
+    actions = [
+      "ssm:PutParameter",
+      "ssm:DeleteParameter",
+      "ssm:GetParameter",
+      "ssm:GetParameters",
+      "ssm:AddTagsToResource",
+      "ssm:RemoveTagsFromResource",
+      "ssm:ListTagsForResource",
+    ]
+    resources = ["arn:${local.partition}:ssm:${var.region}:${local.account}:parameter/dwellio/prod/*"]
+  }
+
+  statement {
+    sid       = "DescribeParameters"
+    actions   = ["ssm:DescribeParameters"]
+    resources = ["*"]
+  }
+}
+
+resource "aws_iam_policy" "deployer" {
+  name        = "dwellio-terraform-deployer"
+  description = "Least privilege for terraform/envs/prod (deployer role for humans and the CI OIDC role)"
+  policy      = data.aws_iam_policy_document.deployer.json
+}
+
+# ---------------------------------------------------------------------------------------------------
+# 1b. Deployer: IAM-частина окремою політикою (День 21). Managed policy — до 6144 символів без пробілів;
+#     одна політика deployer досягла ≈ 5300, і секрети в SSM вже не вмістилися б.
+# ---------------------------------------------------------------------------------------------------
+data "aws_iam_policy_document" "deployer_iam" {
   # --- IAM: ролі й профілі лише з префіксом prod-стеку.
   statement {
     sid = "ManagePrefixedRoles"
@@ -322,10 +356,10 @@ data "aws_iam_policy_document" "deployer" {
   }
 }
 
-resource "aws_iam_policy" "deployer" {
-  name        = "dwellio-terraform-deployer"
-  description = "Least privilege for terraform/envs/prod (deployer role for humans and the CI OIDC role)"
-  policy      = data.aws_iam_policy_document.deployer.json
+resource "aws_iam_policy" "deployer_iam" {
+  name        = "dwellio-terraform-deployer-iam"
+  description = "Least privilege for terraform/envs/prod: prefixed roles and instance profiles, boundary required"
+  policy      = data.aws_iam_policy_document.deployer_iam.json
 }
 
 # ---------------------------------------------------------------------------------------------------

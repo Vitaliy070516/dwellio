@@ -45,6 +45,7 @@ module "iam" {
   permissions_boundary_arn = local.permissions_boundary_arn
   backup_bucket_arn        = module.s3_backup.bucket_arn
   backup_prefix            = module.s3_backup.prefix
+  secrets_path             = local.secrets_path
 }
 
 module "ec2" {

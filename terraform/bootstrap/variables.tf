@@ -64,3 +64,15 @@ variable "operator_role_arn" {
     error_message = "operator_role_arn — ARN IAM-ролі (arn:aws:iam::<account>:role/...), не assumed-role сесії."
   }
 }
+
+variable "github_repository" {
+  description = "owner/repo, з якого GitHub Actions може деплоїти (sub OIDC-токена, регістр важливий)"
+  type        = string
+  default     = "Vitaliy070516/dwellio"
+}
+
+variable "gitlab_project_path" {
+  description = "group/project на gitlab.com для manual deploy-job; null — роль для GitLab не створюється"
+  type        = string
+  default     = null
+}

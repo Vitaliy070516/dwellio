@@ -34,3 +34,9 @@ variable "backup_retention_days" {
   type    = number
   default = 30
 }
+
+variable "secrets_version" {
+  description = "Підняти на 1, щоб перегенерувати всі секрети в SSM (див. secrets.tf про ротацію паролів у томах)"
+  type        = number
+  default     = 1
+}

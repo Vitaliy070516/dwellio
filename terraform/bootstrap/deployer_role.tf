@@ -57,3 +57,8 @@ resource "aws_iam_role_policy_attachment" "deployer" {
   role       = aws_iam_role.deployer.name
   policy_arn = aws_iam_policy.deployer.arn
 }
+
+resource "aws_iam_role_policy_attachment" "deployer_iam" {
+  role       = aws_iam_role.deployer.name
+  policy_arn = aws_iam_policy.deployer_iam.arn
+}
