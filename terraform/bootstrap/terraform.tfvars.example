@@ -4,3 +4,5 @@ region                  = "eu-north-1"
 alert_email             = "you@example.com"
 net_spend_alert_usd     = "1"
 monthly_credit_burn_usd = "15"
+# Роль людини з `make aws-whoami p=dwellio-owner`: assumed-role/<Name>/... → iam get-role --role-name <Name> (з path).
+operator_role_arn       = "arn:aws:iam::123456789012:role/managed/AccountFullAccessRole"

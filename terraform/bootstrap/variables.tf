@@ -54,3 +54,13 @@ variable "name_prefix" {
   type        = string
   default     = "dwellio-prod"
 }
+
+variable "operator_role_arn" {
+  description = "IAM-роль людини (консоль/aws login через Builder ID), якій дозволено брати deployer-роль"
+  type        = string
+
+  validation {
+    condition     = can(regex("^arn:aws:iam::[0-9]{12}:role/.+$", var.operator_role_arn))
+    error_message = "operator_role_arn — ARN IAM-ролі (arn:aws:iam::<account>:role/...), не assumed-role сесії."
+  }
+}

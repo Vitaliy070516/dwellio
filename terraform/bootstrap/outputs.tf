@@ -3,9 +3,9 @@ output "state_bucket" {
   value       = aws_s3_bucket.state.id
 }
 
-output "deployer_policy_name" {
-  description = "Політика, яку вручну прикріплюємо до IAM-користувача dwellio-tf"
-  value       = aws_iam_policy.deployer.name
+output "deployer_role_arn" {
+  description = "role_arn для профілю dwellio-tf у ~/.aws/config (source_profile = dwellio-owner)"
+  value       = aws_iam_role.deployer.arn
 }
 
 output "permissions_boundary_arn" {

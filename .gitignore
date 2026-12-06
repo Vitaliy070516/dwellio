@@ -33,6 +33,7 @@ Thumbs.db
 
 # Terraform: state і секрети ніколи не комітимо; .terraform.lock.hcl — комітимо (фіксує версії провайдерів).
 .terraform/
+.terraform-offline/
 *.tfstate
 *.tfstate.*
 crash.log

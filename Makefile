@@ -115,6 +115,8 @@ demo-down: ## Закрити тунель і повернути контейне
 # Terraform — у Docker-контейнері, без локальної установки. fmt/validate — без AWS-акаунта (state не потрібен).
 TF_IMAGE := hashicorp/terraform:1.13
 TF := docker run --rm -u $$(id -u):$$(id -g) -e HOME=/tmp -v $(CURDIR)/terraform:/tf $(TF_IMAGE)
+# Окремий .terraform для офлайн-перевірки: після `tf-init` з S3-бекендом validate інакше лізе по креди.
+TF_OFFLINE := docker run --rm -u $$(id -u):$$(id -g) -e HOME=/tmp -e TF_DATA_DIR=.terraform-offline -v $(CURDIR)/terraform:/tf $(TF_IMAGE)
 TF_STACKS := bootstrap envs/prod
 
 tf-fmt: ## terraform fmt (виправляє форматування)
@@ -124,32 +126,34 @@ tf-validate: ## terraform fmt -check + init -backend=false + validate (bootstrap
 	$(TF) -chdir=/tf fmt -check -recursive -diff
 	@for s in $(TF_STACKS); do \
 		echo "== $$s"; \
-		$(TF) -chdir=/tf/$$s init -backend=false -input=false >/dev/null && \
-		$(TF) -chdir=/tf/$$s validate || exit 1; \
+		$(TF_OFFLINE) -chdir=/tf/$$s init -backend=false -input=false >/dev/null && \
+		$(TF_OFFLINE) -chdir=/tf/$$s validate || exit 1; \
 	done
 
-# AWS — два IAM-користувачі з MFA й без access keys. `aws login` дає тимчасові ключі (сесія до 12 год).
-# dwellio-admin — лише для bootstrap; dwellio-tf — щоденний least privilege (docs/runbooks/aws-account-setup.md).
-# Не Identity Center: доступ до акаунта через нього потребує AWS Organizations, а вона переводить Free Plan на платний.
-AWS_PROFILE_ADMIN ?= dwellio-admin
+# AWS — без IAM-користувачів і без access keys. `aws login` дає тимчасові ключі (сесія до 12 год).
+# dwellio-owner — `aws login` під Builder ID (MFA), лише bootstrap; dwellio-tf — роль dwellio-terraform-deployer (least privilege).
+# Акаунт у моделі AWS «Projects»: SCP організації AWS забороняє IAM-користувачам консольний вхід (terraform/bootstrap/deployer_role.tf).
+AWS_PROFILE_ADMIN ?= dwellio-owner
 AWS_PROFILE_TF    ?= dwellio-tf
 AWS_LOGIN_REGION  ?= eu-north-1
 p ?= $(AWS_PROFILE_TF)
-AWS_DOCKER = docker run --rm -it -u $$(id -u):$$(id -g) -e HOME=/tmp -v $(HOME)/.aws:/tmp/.aws
+# -t лише з терміналом: інакше docker падає в CI/скриптах ("stdin is not a terminal").
+DOCKER_TTY := $(shell [ -t 0 ] && echo -it || echo -i)
+AWS_DOCKER = docker run --rm $(DOCKER_TTY) -u $$(id -u):$$(id -g) -e HOME=/tmp -v $(HOME)/.aws:/tmp/.aws
 AWS_IMAGE = amazon/aws-cli:2.32.0
 AWS_CLI = $(AWS_DOCKER) $(AWS_IMAGE)
 # В образі Terraform немає AWS CLI: ключі дістає CLI, а Terraform отримує їх через env (не в аргументах і не на диску).
 # Без -t: TTY додав би зайвий \r у значення. Terraform не оновить ключі сам — довгий apply може не вкластися в їхній строк.
 AWS_EXPORT = creds=$$(docker run --rm -u $$(id -u):$$(id -g) -e HOME=/tmp -v $(HOME)/.aws:/tmp/.aws $(AWS_IMAGE) configure export-credentials --profile $(1) --format env) || { echo "Спершу увійдіть: make aws-login p=$(1)" >&2; exit 1; }; eval "$$creds"
-TF_AWS = @$(call AWS_EXPORT,$(1)); docker run --rm -it -u $$(id -u):$$(id -g) -e HOME=/tmp -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -v $(CURDIR)/terraform:/tf $(TF_IMAGE) -chdir=/tf/$(2)
+TF_AWS = @$(call AWS_EXPORT,$(1)); docker run --rm $(DOCKER_TTY) -u $$(id -u):$$(id -g) -e HOME=/tmp -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -v $(CURDIR)/terraform:/tf $(TF_IMAGE) -chdir=/tf/$(2)
 
 $(HOME)/.aws:
 	mkdir -p $@
 
-aws-login: $(HOME)/.aws ## Увійти в AWS (посилання + код, MFA): make aws-login [p=dwellio-admin]
+aws-login: $(HOME)/.aws ## Увійти в AWS (посилання + код, MFA): make aws-login [p=dwellio-owner]
 	$(AWS_CLI) login --remote --profile $(p) --region $(AWS_LOGIN_REGION)
 
-aws-whoami: ## Під ким я зараз в AWS: make aws-whoami [p=dwellio-admin]
+aws-whoami: ## Під ким я зараз в AWS: make aws-whoami [p=dwellio-owner]
 	$(AWS_CLI) sts get-caller-identity --profile $(p)
 
 tf-bootstrap-plan: ## Bootstrap (state-бакет, бюджети, IAM): init + plan під адмін-профілем
@@ -225,7 +229,7 @@ prod-restore: ## Перезаписує базу локального прод-�
 	COMPOSE_PROJECT=dwellio-prod scripts/restore-prod.sh $(or $(f),$(LAST_DUMP))
 
 # Ім'я бакета — з terraform.tfvars (state читати не треба). Інстанс не може читати бакет (лише PutObject),
-# deployer dwellio-tf — теж (лише ListBucket): дамп завантажує dwellio-admin — аварійний профіль.
+# deployer dwellio-tf — теж (лише ListBucket): дамп завантажує dwellio-owner — аварійний профіль.
 # Ключ: make backup-list → make restore-drill-s3 key=pg_dump/2026/12/04/dwellio-….dump
 BACKUP_BUCKET ?= $(shell sed -n 's/^backup_bucket_name *= *"\(.*\)"/\1/p' terraform/envs/prod/terraform.tfvars 2>/dev/null)
 NEED_BUCKET = @test -n "$(BACKUP_BUCKET)" || { echo "BACKUP_BUCKET unknown: no terraform/envs/prod/terraform.tfvars (or pass BACKUP_BUCKET=…)" >&2; exit 1; }
