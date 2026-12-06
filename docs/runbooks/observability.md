@@ -22,7 +22,7 @@
 make prod-up
 ```
 
-Grafana — http://localhost:3000, користувач `admin`, пароль — `GRAFANA_ADMIN_PASSWORD` з `.env.prod`. Дашборд: **Dwellio → Dwellio — overview**.
+Grafana — http://localhost:3000, користувач `admin`, пароль — `GRAFANA_ADMIN_PASSWORD` з `.env.prod.secrets`. Дашборд: **Dwellio → Dwellio — overview**.
 
 Перевірити конфіги й unit-тести алертів (те саме робить CI):
 
@@ -38,7 +38,7 @@ make obs-check
 aws ssm start-session --profile dwellio-owner --region eu-north-1 --target "$(terraform -chdir=terraform/envs/prod output -raw instance_id)" --document-name AWS-StartPortForwardingSession --parameters '{"portNumber":["3000"],"localPortNumber":["3000"]}'
 ```
 
-Поки сесія відкрита — http://localhost:3000 на ноутбуці. Пароль адміністратора лежить у `/opt/dwellio/.env.prod` на сервері (з Дня 18 — у SSM Parameter Store).
+Поки сесія відкрита — http://localhost:3000 на ноутбуці. Пароль адміністратора — у SSM Parameter Store (з Дня 21): `aws ssm get-parameter --with-decryption --name /dwellio/prod/GRAFANA_ADMIN_PASSWORD --profile dwellio-owner`.
 
 *Як розповідати на співбесіді:* «Панель моніторингу — теж поверхня атаки. Вона не в інтернеті: доступ лише через IAM + SSM, з аудитом у CloudTrail, як і shell».
 
@@ -74,11 +74,11 @@ aws ssm start-session --profile dwellio-owner --region eu-north-1 --target "$(te
 **DLQ вручну** (на проді немає `rabbitmq-management`, тому через застосунок):
 
 ```bash
-docker compose -p dwellio -f compose.prod.yaml --env-file .env.prod exec app php artisan tinker --execute "echo Illuminate\Support\Facades\Queue::connection('rabbitmq')->size('generation.failed');"
+docker compose -p dwellio -f compose.prod.yaml --env-file .env.prod --env-file /run/dwellio/secrets.env exec app php artisan tinker --execute "echo Illuminate\Support\Facades\Queue::connection('rabbitmq')->size('generation.failed');"
 ```
 
 ```bash
-docker compose -p dwellio -f compose.prod.yaml --env-file .env.prod exec app php artisan tinker --execute "Illuminate\Support\Facades\Queue::connection('rabbitmq')->purge('generation.failed');"
+docker compose -p dwellio -f compose.prod.yaml --env-file .env.prod --env-file /run/dwellio/secrets.env exec app php artisan tinker --execute "Illuminate\Support\Facades\Queue::connection('rabbitmq')->purge('generation.failed');"
 ```
 
 Генерацію перезапускає сам користувач кнопкою (запис уже `failed`), тож повідомлення з DLQ генерації зазвичай просто видаляються. Ембединги — `php artisan listings:reindex` після фіксу.

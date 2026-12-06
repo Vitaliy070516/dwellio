@@ -72,7 +72,7 @@ make aws-login p=dwellio-owner
 make tf-bootstrap-plan
 ```
 
-Перевірити план: 1 бакет `dwellio-tfstate-<account>` (+ versioning, SSE, public access block, policy, lifecycle), 2 бюджети, 2 IAM-політики, роль deployer з прив'язкою політики і 3 запобіжники (16 ресурсів) акаунта (блок публічного доступу S3 на весь акаунт, заборона публічних snapshot EBS і AMI). **Жодних** `aws_iam_user` / `aws_iam_access_key`.
+Перевірити план: 1 бакет `dwellio-tfstate-<account>` (+ versioning, SSE, public access block, policy, lifecycle), 2 бюджети, 3 запобіжники акаунта (блок публічного доступу S3 на весь акаунт, заборона публічних snapshot EBS і AMI), IAM deployer (2 політики — основна й `-iam`, роль, 2 прив'язки) + boundary, і з Дня 21 — CD: OIDC-провайдер GitHub, роль `dwellio-ci-github` з політикою `dwellio-ci-deploy` і SSM-документ `dwellio-deploy` (усього 24 ресурси). **Жодних** `aws_iam_user` / `aws_iam_access_key`.
 
 ```bash
 make tf-bootstrap-apply
@@ -122,7 +122,7 @@ make tf-init
 make tf-plan
 ```
 
-`plan` без `apply` нічого не створює і нічого не коштує. Очікувано: ≈ 23 ресурси до створення, без `AccessDenied`. Якщо падає з `AccessDenied` — не розширювати політику навмання: подивитись дію в помилці (або CloudTrail → Event history) і додати саме її в `terraform/bootstrap/iam.tf`.
+`plan` без `apply` нічого не створює і нічого не коштує. Очікувано: 31 ресурс до створення (з Дня 21 — разом із 8 секретами в SSM), без `AccessDenied`. Якщо падає з `AccessDenied` — не розширювати політику навмання: подивитись дію в помилці (або CloudTrail → Event history) і додати саме її в `terraform/bootstrap/iam.tf`.
 
 Негативні перевірки (мають **падати**):
 
@@ -134,6 +134,7 @@ docker run --rm -it -u $(id -u):$(id -g) -e HOME=/tmp -v ~/.aws:/tmp/.aws amazon
 ```
 
 - [ ] IAM Policy Simulator (консоль IAM → Policies → `dwellio-terraform-deployer` → Simulate), регіон `eu-north-1`. Очікувано **denied**:
+  > У моделі «Projects» симулятор для ролі (`simulate-principal-policy`) показує `explicitDeny` на все через SCP організації AWS, якої він не бачить. Симулюй саму політику (`aws iam simulate-custom-policy` або Simulate на сторінці політики), а SCP перевіряй живим викликом.
   - `ec2:RunInstances` на `instance/*` з ключем `ec2:InstanceType = m7i-flex.large`;
   - `ec2:RunInstances` на `volume/*` з `ec2:VolumeType = io2` і окремо з `ec2:VolumeSize = 100`;
   - `ec2:ModifyInstanceAttribute` з `ec2:Attribute/InstanceType = m7i-flex.large` (рев'ю: ключ не підтверджено офіційним довідником — якщо симулятор каже *allowed*, Deny не працює, і це треба записати);

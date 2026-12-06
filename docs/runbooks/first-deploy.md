@@ -10,6 +10,8 @@ make prod-build ──push──▶ ghcr.io/…/dwellio-{app,web}:<sha> ◀─�
 git push ───────────────▶ репозиторій (compose, конфіги) ◀──git checkout <sha>──┘
 make tf-apply ─────────────────────────────────────────────▶ VPC, SG 80/443, EC2, EIP, S3
 консоль AWS → Session Manager (без SSH) ───────────────────▶ scripts/deploy.sh <sha>
+git push main → CI (OIDC) → SSM-документ dwellio-deploy ───▶ scripts/deploy.sh <sha> (з Дня 21)
+SSM Parameter Store /dwellio/prod/* ◀── terraform apply (секрети, write-only) ── deploy.sh читає при кожному деплої
 ```
 
 ## 1. Локальна перевірка прод-стеку
@@ -81,7 +83,15 @@ cd /opt/dwellio
 scripts/init-env-prod.sh <app_domain>
 ```
 
-Секрети (APP_KEY, паролі БД / Redis / RabbitMQ, ключі Reverb) генеруються на самому сервері й не проходять через ноутбук або буфер обміну. Ключі Anthropic / Voyage — за бажанням (`vi .env.prod`, `*_DRIVER=laravel-ai`); без них працюють Fake-драйвери за $0.
+З Дня 21 `.env.prod` містить лише несекретну конфігурацію. Секрети (APP_KEY, паролі БД / Redis / RabbitMQ, ключі Reverb, пароль Grafana і експортера) створив `make tf-apply` у SSM Parameter Store — значення не проходили ні через ноутбук, ні через state Terraform. `deploy.sh` читає їх роллю інстансу в tmpfs `/run/dwellio/secrets.env`.
+
+Ключі Anthropic / Voyage — за бажанням, з ноутбука під `dwellio-owner` (deployer їх свідомо не пише). `read -s` — щоб ключ не потрапив в історію shell:
+
+```bash
+read -rs KEY && docker run --rm -u $(id -u):$(id -g) -e HOME=/tmp -e KEY -v ~/.aws:/tmp/.aws amazon/aws-cli:2.32.0 ssm put-parameter --profile dwellio-owner --name /dwellio/prod/ANTHROPIC_API_KEY --type SecureString --value "$KEY" && unset KEY
+```
+
+Те саме для `/dwellio/prod/VOYAGEAI_API_KEY`. Потім на сервері `*_DRIVER=laravel-ai` у `.env.prod` і повторний `deploy.sh`. Без ключів працюють Fake-драйвери за $0.
 
 ```bash
 scripts/deploy.sh <sha>
@@ -90,7 +100,7 @@ scripts/deploy.sh <sha>
 Демо-дані (300 квартир, ембединги через Voyage — менше $0.01):
 
 ```bash
-alias dc='docker compose -p dwellio -f compose.prod.yaml --env-file .env.prod'
+alias dc='docker compose -p dwellio -f compose.prod.yaml --env-file .env.prod --env-file /run/dwellio/secrets.env'
 dc run --rm app php artisan db:seed --force
 dc run --rm app php artisan listings:reindex
 ```
@@ -122,8 +132,23 @@ make tf-destroy
 
 | Симптом | Де дивитися |
 |---|---|
-| `deploy.sh` падає на `--wait` | `dc ps`, `dc logs --tail=50 <сервіс>`; часто — порожній пароль у `.env.prod` |
+| `deploy.sh` падає на `--wait` | `dc ps`, `dc logs --tail=50 <сервіс>` |
+| `missing in SSM /dwellio/prod: …` | `make tf-apply` ще не створив параметри, або їх видалили: `make tf-plan` покаже, яких бракує |
+| `dc …` після перезавантаження: `secrets.env: no such file` | `/run` — tmpfs, файл зникає з reboot: `scripts/fetch-secrets.sh /run/dwellio/secrets.env` |
+| CI-деплой: `No running dwellio-prod-app — deploy skipped` | прод згорнуто (`tf-destroy`) або зупинено — це не помилка |
+| CI-деплой упав і відкотився | вивід SSM — у логах job-а; на сервері `.deploy-history` показує, яка версія зараз |
 | Caddy не отримує сертифікат | `dc logs web`: порт 80 має бути відкритий (HTTP-01), DNS `app_domain` → EIP |
 | Сторінка без стилів / 404 на `/build/*` | образи `app` і `web` з різних тегів — `deploy.sh` тягне обидва з одним SHA |
 | WebSocket не підключається | `REVERB_ALLOWED_ORIGINS` = `APP_DOMAIN`; у консолі браузера — `wss://<домен>/app/…` |
 | Генерація висить у `queued` | `dc logs worker-generation`; черга й DLQ — `dc exec rabbitmq rabbitmqctl list_queues` |
+
+## CD з CI (День 21)
+
+Після першого ручного деплою далі деплоїть CI, без SSH і без секретів AWS у GitHub/GitLab:
+
+1. `make tf-bootstrap-plan` → `make tf-bootstrap-apply` — OIDC-провайдер GitHub, роль `dwellio-ci-github`, SSM-документ `dwellio-deploy`.
+2. GitHub → Settings → Secrets and variables → Actions → **Variables**: `AWS_DEPLOY_ROLE_ARN` = output `ci_github_role_arn`. Це не секрет: ARN без OIDC-токена з `main` цього репозиторію нічого не дає.
+3. Push у `main` → job `deploy` після `publish`: `scripts/ci-deploy.sh` запускає документ з `action=deploy`, при невдачі — `action=rollback` (останній рядок `.deploy-history`) і червоний job.
+4. GitLab (опційно): `gitlab_project_path` у `terraform/bootstrap/terraform.tfvars` → bootstrap apply → змінна `AWS_DEPLOY_ROLE_ARN` = `ci_gitlab_role_arn` → ручна кнопка `deploy` у пайплайні `main`.
+
+Відкотити здоровий, але поганий реліз — це звичайний деплой старішого SHA: Re-run job-а `deploy` старого коміту в GitHub або `aws ssm send-command --document-name dwellio-deploy --parameters action=deploy,tag=<sha>` під `dwellio-owner`.

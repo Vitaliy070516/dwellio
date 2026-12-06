@@ -587,6 +587,37 @@ dwellio/
 - Опційно: доставка алертів (Grafana contact point → Telegram, токен у SSM) — known issue Дня 19.
 - DoD: `make tf-validate`, офлайн `plan`, `actionlint`, локальний прод-стек стартує з секретами з мок-джерела. Живий прогін — День 26.
 
+*Результат Дня 21 (2026-12-06).* Акаунт відкрили на початку сесії, тому день почався з живого bootstrap (ADR-007), а `plan` для обох стеків — уже справжній, не офлайн.
+- **Доступ до AWS (ADR-007):** акаунт у моделі «Projects» — вхід через Builder ID, SCP організації AWS забороняє IAM-користувачам консоль. Замість `dwellio-admin`/`dwellio-tf` — ланцюжок ролей: `dwellio-owner` (`aws login`) → `dwellio-terraform-deployer` (`sts:AssumeRole`). IAM-користувачів і access keys в акаунті немає.
+- **Секрети в SSM:** `terraform/envs/prod/secrets.tf` — 8 `SecureString` у `/dwellio/prod/*`: ephemeral `random_password` → `value_wo` (write-only). У state і plan-файлі значень немає, ротація — `secrets_version`. Ключі AI вводить людина (`put-parameter` під `dwellio-owner`). Роль інстансу — лише `ssm:GetParametersByPath` на своє дерево + `kms:Decrypt` через SSM.
+- **Сервер:** `scripts/fetch-secrets.sh` → tmpfs `/run/dwellio/secrets.env` (600) при кожному `deploy.sh`; compose отримує його другим `--env-file`. `.env.prod` тепер без секретів. У PHP-контейнери секрети йдуть явним списком у `x-app.environment` — `GRAFANA_ADMIN_PASSWORD` і пароль експортера PHP більше не бачить (known issue Дня 19 закрито).
+- **Redis:** пароль у `requirepass` конфіг-файлу в tmpfs, `env -u` прибирає його з оточення процесу, `redis-server` — під uid redis, а не root (`docker top`: `redis-server *:6379`). Known issue Дня 16 закрито.
+- **postgres-exporter** під роллю `dwellio_exporter` з `pg_monitor` (`scripts/pg-exporter-role.sh`, ідемпотентно в `deploy.sh` і `make prod-migrate`), а не власником БД.
+- **CD:** `terraform/bootstrap/ci_deploy.tf` — SSM-документ `dwellio-deploy` (`action=deploy|rollback`, `tag` з `allowedPattern`), OIDC GitHub + роль `dwellio-ci-github` (лише `repo:…:ref:refs/heads/main`), опційно GitLab. Роль CI уміє рівно одне — цей документ на інстансі з тегом `Name=dwellio-prod-app`; довільний shell (`AWS-RunShellScript`) їй недоступний. `scripts/ci-deploy.sh` спільний для GitHub job-а `deploy` (після `publish`, вмикається змінною `AWS_DEPLOY_ROLE_ARN`) і ручного GitLab job-а; невдалий деплой → `scripts/rollback.sh` (останній успішний рядок `.deploy-history`) і червоний job. Без стороннього action: токен бере `curl`, `AssumeRoleWithWebIdentity` робить AWS CLI.
+- **Ліміт розміру політики:** IAM-частину deployer винесено в `dwellio-terraform-deployer-iam` (основна була 5330 з 6144 символів).
+
+*Перевірено:*
+- Bootstrap застосовано наживо (16 ресурсів); під роллю deployer: `tf-init` з remote state, `plan` прод-стеку без `AccessDenied`; негативні тести — `iam:CreateUser`, `AttachRolePolicy AdministratorAccess` на себе → `AccessDenied`, `m7i-flex.large` → validation.
+- Живі плани після змін Дня 21: bootstrap +7 / ~1 (deployer), prod — 31 ресурс (22 + 8 секретів + політика ролі); Security Group — лише 80/443 ingress.
+- Bootstrap Дня 21 застосовано (+7 / ~1): документ `dwellio-deploy` — `Active`, trust ролі `dwellio-ci-github` — `aud` + `sub = repo:Vitaliy070516/dwellio:ref:refs/heads/main`; прод-план під deployer після поділу політики — ті самі 31 ресурс.
+- Політика CI (`iam simulate-custom-policy`): `dwellio-deploy` — allowed; `AWS-RunShellScript`, інстанс з іншим `Name`, `StartSession`, `GetParameter` секрету — denied.
+- **Знахідка:** `simulate-principal-policy` у цьому акаунті повертає `explicitDeny` (`AllowedByOrganizations: false`) навіть для дій, які наживо працюють (`ec2:DescribeInstances` під deployer). Симулятор не бачить SCP організації AWS і рахує її як deny — тож перевіряємо політики через `simulate-custom-policy`, а SCP — лише живими викликами.
+- `make secrets-test` (moto як мок SSM): розшифровка SecureString, чуже дерево не потрапляє, файл 600, без обов'язкового ключа — помилка і жодного файлу.
+- Локальний прод-стек на мок-джерелі `.env.prod.secrets` (старі значення перенесено, томи цілі): `prod-up` зелений, `prod-migrate` створив роль експортера, `pg_up = 1`, `make prod-smoke` — OK до генерації `completed`. У PHP-контейнерах — лише свої 8 секретів, у Grafana — жодного `APP_KEY`.
+- `make tf-validate`, `actionlint`, shellcheck усіх скриптів, `init-env-prod.sh` в обох режимах (localhost → з мок-секретами; домен → без секретів).
+
+*Не перевірено:*
+- Будь-що на EC2: `fetch-secrets.sh` з IMDSv2, SSM-документ наживо, CI-деплой і откат — День 26.
+- GitLab OIDC: невідомий `gitlab_project_path`, роль не створюється, доки його не задано.
+- `ci-smoke.sh` з новою схемою секретів — перший прогін у GitHub Actions.
+- Доставка алертів у Telegram (опційний пункт) — не робили.
+
+*Known issues Дня 21:*
+- Секрети все ще в конфігурації контейнерів на диску Docker (`/var/lib/docker/containers/*/config.v2.json`, root). Повне рішення — compose `secrets:` (файли в tmpfs) з підтримкою `*_FILE` у застосунку.
+- `dwellio-owner` = повні права, захищені лише MFA Builder ID і 12-годинною сесією. SCP власної організації недоступні на Free Plan.
+- Deployer може прочитати значення секретів (`ssm:GetParameter` + ключ aws/ssm) — та сама межа «хто деплоїть, той бачить секрети», що й у runbook.
+- Ротація паролів БД / Redis / RabbitMQ через `secrets_version` змінить SSM, але не томи: потрібні ще `ALTER USER` і `rabbitmqctl change_password` — не автоматизовано.
+
 **День 22 — Kubernetes (мінімум)**
 - k3d у WSL2, Kustomize `base` + overlays `local`/`prod`: Deployment (web, Reverb, воркери), Service, Ingress, ConfigMap, Secret, PVC (Postgres), HPA для web і воркерів.
 - KEDA (масштабування за довжиною черги RabbitMQ) не робимо — лише як аргумент у розділі про 100× (ADR-002 уже його згадує).

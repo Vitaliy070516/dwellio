@@ -25,7 +25,7 @@ EC2 (t3.small)                                                 S3 dwellio-backup
 | Redis (лічильники $-бюджету, rate limit, кеш пошуку) | ні (лише AOF на томі) | Кеш відновлюється сам. **Ризик:** втрата тому = денний $-лічильник з нуля, тобто ще до одного денного бюджету витрат. Запобіжник — ліміти в консолях Anthropic / Voyage |
 | RabbitMQ (черги ембедингів і генерації) | ні | Втрачаються задачі в польоті: генерацію користувач перезапускає кнопкою, ембединги — `listings:reindex` |
 | Prometheus / Loki | ні | Телеметрія з retention 72 год, не бізнес-дані |
-| `.env.prod` (секрети) | ні — їх джерело `scripts/init-env-prod.sh` / SSM (День 18) | Секрети не повинні лежати поруч із дампами |
+| Секрети | ні — вони в SSM Parameter Store `/dwellio/prod/*` (День 21), переживають втрату інстансу | Секрети не повинні лежати поруч із дампами |
 
 ## 2. Як влаштовано
 
@@ -119,7 +119,7 @@ scripts/restore-prod.sh /root/r.dump
 3. Після:
 
 ```bash
-docker compose -p dwellio -f compose.prod.yaml --env-file .env.prod run --rm app php artisan listings:reindex
+docker compose -p dwellio -f compose.prod.yaml --env-file .env.prod --env-file /run/dwellio/secrets.env run --rm app php artisan listings:reindex
 ```
 
 ```bash
