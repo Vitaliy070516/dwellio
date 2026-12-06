@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dwellio
+  labels:
+    # Pod Security Admission: restricted — лише попередження й аудит, без enforce: образи Postgres,
+    # Redis і RabbitMQ стартують від root (entrypoint сам опускає привілеї), restricted їх би не пустив.
+    # PHP-поди і Caddy проходять restricted повністю.
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted

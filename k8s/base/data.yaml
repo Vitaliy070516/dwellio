@@ -1,0 +1,343 @@
+# Сховища даних: PostgreSQL, Redis, RabbitMQ — StatefulSet-и з PVC.
+#
+# Чому StatefulSet, а не Deployment з PVC:
+# - стабільне ім'я пода (pgsql-0, rabbitmq-0) → стабільний hostname. Для RabbitMQ це критично: ім'я вузла
+#   rabbit@<hostname> записане в його каталозі даних; Deployment давав би нове ім'я на кожен рестарт
+#   і брокер не впізнав би власні дані;
+# - volumeClaimTemplates: том прив'язаний до конкретного пода і переживає його видалення;
+# - порядок «старий под зупинився → новий стартував»: два Postgres на одному томі не опиняться ніколи.
+#
+# На проді в managed-кластері ці три сервіси, найпевніше, жили б поза Kubernetes (RDS, ElastiCache,
+# Amazon MQ): stateful у K8s — це оператори, бекапи томів, апгрейди. Для пет-проєкту й k3d — свідомо тут.
+#
+# Headless Service (clusterIP: None): DNS `pgsql` віддає IP пода напряму, без kube-proxy — з'єднання
+# з БД довгі, балансування на рівні Service їм не потрібне.
+apiVersion: v1
+kind: Service
+metadata:
+  name: pgsql
+  labels:
+    app.kubernetes.io/name: pgsql
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: pgsql
+  ports:
+    - name: postgres
+      port: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: pgsql
+  labels:
+    app.kubernetes.io/name: pgsql
+spec:
+  serviceName: pgsql
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: pgsql
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: pgsql
+        dwellio.io/data: "true"
+    spec:
+      automountServiceAccountToken: false
+      # Postgres на SIGTERM робить «smart shutdown» з checkpoint — даємо час, щоб наступний старт не був recovery.
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+        # Entrypoint образу стартує від root, виставляє власника PGDATA на томі і сам перемикається
+        # на postgres (uid 999) — тому без runAsNonRoot. І свідомо без fsGroup: kubelet робив би
+        # chmod g+rwX на томі, а Postgres відмовляється стартувати з PGDATA, ширшим за 0750.
+      containers:
+        - name: postgres
+          image: pgvector/pgvector:pg18
+          # Ті самі налаштування, що в compose.prod.yaml (бюджет ADR-006).
+          args:
+            - -c
+            - max_connections=30
+            - -c
+            - shared_buffers=96MB
+            - -c
+            - effective_cache_size=256MB
+            - -c
+            - work_mem=4MB
+            - -c
+            - maintenance_work_mem=64MB
+          ports:
+            - name: postgres
+              containerPort: 5432
+          env:
+            - name: POSTGRES_DB
+              valueFrom:
+                configMapKeyRef:
+                  name: dwellio-config
+                  key: DB_DATABASE
+            - name: POSTGRES_USER
+              valueFrom:
+                configMapKeyRef:
+                  name: dwellio-config
+                  key: DB_USERNAME
+            # Лише свій ключ із Secret (не envFrom): APP_KEY чи ключі AI у контейнері БД нічого не роблять.
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: dwellio-secrets
+                  key: DB_PASSWORD
+          resources:
+            requests:
+              cpu: 100m
+              memory: 192Mi
+            limits:
+              memory: 384Mi
+          readinessProbe:
+            exec:
+              command: [sh, -c, 'pg_isready -q -U "$POSTGRES_USER" -d "$POSTGRES_DB"']
+            periodSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            exec:
+              command: [sh, -c, 'pg_isready -q -U "$POSTGRES_USER" -d "$POSTGRES_DB"']
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            failureThreshold: 4
+          securityContext:
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql
+            # Аналог shm_size: 64m. Дефолтний /dev/shm у поді — 64 КБ, паралельні запити впали б з
+            # «could not resize shared memory segment».
+            - name: shm
+              mountPath: /dev/shm
+      volumes:
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi
+  # apiVersion/kind явно: сервер дописує їх сам, і без них client-side apply щоразу бачив би «зміну».
+  volumeClaimTemplates:
+    - apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 2Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+  labels:
+    app.kubernetes.io/name: redis
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: redis
+  ports:
+    - name: redis
+      port: 6379
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: redis
+  labels:
+    app.kubernetes.io/name: redis
+spec:
+  serviceName: redis
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: redis
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: redis
+        dwellio.io/data: "true"
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: redis
+          image: redis:8-alpine
+          # Як у compose.prod.yaml: пароль — у конфіг-файлі в tmpfs (не в аргументах, які видно в ps),
+          # noeviction (лічильники бюджету AI не можна тихо витісняти), AOF — рестарт не скидає денний $.
+          command:
+            - sh
+            - -c
+            - >-
+              umask 077 && printf 'requirepass %s\n' "$REDIS_PASSWORD" > /run/redis/redis.conf && chown redis /run/redis/redis.conf &&
+              exec env -u REDIS_PASSWORD docker-entrypoint.sh redis-server /run/redis/redis.conf
+              --maxmemory 96mb --maxmemory-policy noeviction --appendonly yes --appendfsync everysec
+          ports:
+            - name: redis
+              containerPort: 6379
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: dwellio-secrets
+                  key: REDIS_PASSWORD
+            - name: REDISCLI_AUTH
+              valueFrom:
+                secretKeyRef:
+                  name: dwellio-secrets
+                  key: REDIS_PASSWORD
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+          readinessProbe:
+            exec:
+              command: [redis-cli, ping]
+            periodSeconds: 5
+          livenessProbe:
+            exec:
+              command: [redis-cli, ping]
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          securityContext:
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: run
+              mountPath: /run/redis
+      volumes:
+        - name: run
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Ki
+  # apiVersion/kind явно: сервер дописує їх сам, і без них client-side apply щоразу бачив би «зміну».
+  volumeClaimTemplates:
+    - apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rabbitmq
+  labels:
+    app.kubernetes.io/name: rabbitmq
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: rabbitmq
+  ports:
+    - name: amqp
+      port: 5672
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: rabbitmq
+  labels:
+    app.kubernetes.io/name: rabbitmq
+spec:
+  serviceName: rabbitmq
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rabbitmq
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: rabbitmq
+        dwellio.io/data: "true"
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: rabbitmq
+          image: rabbitmq:4-alpine
+          ports:
+            - name: amqp
+              containerPort: 5672
+          env:
+            - name: RABBITMQ_DEFAULT_USER
+              valueFrom:
+                configMapKeyRef:
+                  name: dwellio-config
+                  key: RABBITMQ_USER
+            - name: RABBITMQ_DEFAULT_VHOST
+              valueFrom:
+                configMapKeyRef:
+                  name: dwellio-config
+                  key: RABBITMQ_VHOST
+            - name: RABBITMQ_DEFAULT_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: dwellio-secrets
+                  key: RABBITMQ_PASSWORD
+          resources:
+            requests:
+              cpu: 100m
+              memory: 160Mi
+            limits:
+              memory: 256Mi
+          # Кожен виклик rabbitmq-diagnostics піднімає окрему Erlang VM (~1 с CPU). Початкова версія
+          # (ping кожні 15 с + status кожні 30 с) тримала под на 0.3–0.9 CPU при порожніх чергах, хоча сам
+          # брокер стояв на 0% (знахідка Дня 22, `top` у контейнері). Тому readiness — дешевий TCP-порт AMQP,
+          # а «важка» перевірка лише в liveness і раз на хвилину (так радить і документація RabbitMQ).
+          readinessProbe:
+            tcpSocket:
+              port: amqp
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            exec:
+              command: [rabbitmq-diagnostics, -q, ping]
+            initialDelaySeconds: 60
+            periodSeconds: 60
+            timeoutSeconds: 15
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/rabbitmq
+            - name: config
+              mountPath: /etc/rabbitmq/conf.d/90-dwellio.conf
+              subPath: rabbitmq.conf
+              readOnly: true
+            - name: config
+              mountPath: /etc/rabbitmq/enabled_plugins
+              subPath: enabled_plugins
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: dwellio-rabbitmq
+  # apiVersion/kind явно: сервер дописує їх сам, і без них client-side apply щоразу бачив би «зміну».
+  volumeClaimTemplates:
+    - apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 1Gi

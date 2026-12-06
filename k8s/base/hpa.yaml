@@ -1,0 +1,88 @@
+# HPA за CPU (metrics-server є в k3s «з коробки»). % рахується від requests контейнерів пода,
+# тому requests у Deployment-ах — не формальність, а знаменник цієї формули.
+#
+# Обмеження, які варто проговорити на співбесіді:
+# - web: CPU — чесна метрика (php-fpm рахує на CPU). Для пода з sidecar % — це сума php-fpm + Caddy.
+# - воркери: CPU — СЛАБКА метрика. worker-generation 95% часу чекає на відповідь LLM (I/O), тож черга
+#   може рости, а CPU — ні. Правильний сигнал — довжина черги RabbitMQ (KEDA, ScaledObject з тригером
+#   rabbitmq). Тут не робимо (docs/architecture.md, День 22), аргумент — у розділі про 100× і ADR-002.
+# - Reverb: HPA немає — метрика для нього кількість з'єднань, не CPU.
+# - Межі maxReplicas — це ще й FinOps: кожна репліка воркера генерації = паралельні платні виклики LLM.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: web
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: web
+  minReplicas: 1
+  maxReplicas: 4
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+  behavior:
+    # Вниз — повільно: короткий провал навантаження не має «зрізати» поди, які за хвилину знову знадобляться.
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 60
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies:
+        - type: Pods
+          value: 2
+          periodSeconds: 30
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: worker-embeddings
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: worker-embeddings
+  minReplicas: 1
+  maxReplicas: 3
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: worker-generation
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: worker-generation
+  minReplicas: 1
+  # Стеля навмисно низька: 2 паралельні генерації вистачає для демо, а більше = швидше спалений бюджет.
+  maxReplicas: 2
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+  behavior:
+    # Scale-down воркера генерації чекає до 300 с (terminationGracePeriodSeconds) — не смикаємо його часто.
+    scaleDown:
+      stabilizationWindowSeconds: 600

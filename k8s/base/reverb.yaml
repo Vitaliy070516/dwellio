@@ -1,0 +1,93 @@
+# Reverb (WebSockets). Окремий Deployment: довгі з'єднання масштабуються інакше, ніж HTTP-запити.
+# HPA тут немає: метрика для Reverb — кількість з'єднань, а не CPU (див. hpa.yaml).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: reverb
+  labels:
+    app.kubernetes.io/name: reverb
+spec:
+  replicas: 1
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # Дві репліки на час деплою — безпечно: REVERB_SCALING_ENABLED, події розходяться через Redis.
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: reverb
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: reverb
+        dwellio.io/php: "true"
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: reverb
+          image: dwellio-app
+          args: [php, artisan, reverb:start, --host=0.0.0.0, --port=8080]
+          ports:
+            - name: ws
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: dwellio-config
+            - secretRef:
+                name: dwellio-secrets
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+          readinessProbe:
+            httpGet:
+              path: /up
+              port: ws
+            periodSeconds: 5
+            failureThreshold: 2
+          livenessProbe:
+            httpGet:
+              path: /up
+              port: ws
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            failureThreshold: 3
+          securityContext:
+            runAsUser: 82
+            runAsGroup: 82
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          lifecycle:
+            # Образ успадковує STOPSIGNAL SIGQUIT від php-fpm, а Reverb ловить лише SIGINT/SIGTERM — на SIGQUIT
+            # він помирає аварійно. У Compose це вирішував `stop_signal: SIGTERM`. У Kubernetes є поле
+            # lifecycle.stopSignal, але в 1.35 воно за alpha-прапорцем ContainerStopSignals, і API-сервер
+            # МОВЧКИ його відкидає (знахідка Дня 22: `apply` щоразу «configured», а в живому об'єкті поля немає).
+            # Тому сигнал шлемо самі: пауза на оновлення endpoint-ів → SIGTERM у PID 1 (tini пересилає його
+            # Reverb) → чекаємо; щойно Reverb вийде, контейнер зупиниться, і SIGQUIT від kubelet уже нікому.
+            preStop:
+              exec:
+                command: [sh, -c, "sleep 3; kill -TERM 1; sleep 20"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: reverb
+  labels:
+    app.kubernetes.io/name: reverb
+spec:
+  selector:
+    app.kubernetes.io/name: reverb
+  ports:
+    - name: ws
+      port: 8080
+      targetPort: ws

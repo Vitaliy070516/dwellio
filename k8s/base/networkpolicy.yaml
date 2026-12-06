@@ -1,0 +1,70 @@
+# Мережева ізоляція — аналог мереж Compose (`backend: internal: true`). У k3s NetworkPolicy виконує
+# вбудований контролер (kube-router); у кластері без CNI з підтримкою політик ці об'єкти просто ігноруються.
+#
+#   будь-хто ──▶ web:8080, reverb:8080          (Ingress-контролер; до :9180 метрик Caddy — ніхто)
+#   поди PHP (dwellio.io/php) ──▶ pgsql / redis / rabbitmq
+#   сховища ──▶ нікуди, крім DNS кластера      (скомпрометований Redis не «подзвонить додому»)
+
+# 1. За замовчуванням у namespace вхідний трафік заборонено всім подам.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+# 2. Публічні входи. «Звідки завгодно», а не лише з Traefik: у проді контролер Ingress може бути іншим
+# (і в іншому namespace). Звужується в overlay, коли відомо, хто саме контролер.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-http-entrypoints
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: [web, reverb]
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - port: 8080
+          protocol: TCP
+---
+# 3. Сховища приймають лише PHP-поди цього namespace.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-php-to-data
+spec:
+  podSelector:
+    matchLabels:
+      dwellio.io/data: "true"
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              dwellio.io/php: "true"
+      ports:
+        - port: 5432
+          protocol: TCP
+        - port: 6379
+          protocol: TCP
+        - port: 5672
+          protocol: TCP
+  # Вихідний трафік сховищ — лише DNS (RabbitMQ резолвить власне ім'я вузла).
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP

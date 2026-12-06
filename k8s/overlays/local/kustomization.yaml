@@ -1,0 +1,53 @@
+# Локальний кластер k3d. Створення кластера й образів — make k8s-cluster / make k8s-images,
+# далі: make k8s-deploy (те саме, що `kubectl apply -k k8s/overlays/local` + перезапуск Job міграцій).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: dwellio
+
+resources:
+  - namespace.yaml
+  - ../../base
+
+# Образи з `make prod-build`, імпортовані в containerd вузла k3d (`k3d image import`) під тегом `local`.
+# Без реєстру: imagePullPolicy за замовчуванням IfNotPresent (тег не latest) — kubelet нічого не тягне.
+# Тег сталий, тому після нового імпорту поди перезапускає `kubectl rollout restart` (make k8s-images).
+# На проді так не можна: тег = git SHA (overlays/prod), інакше незрозуміло, яка версія працює.
+images:
+  - name: dwellio-app
+    newName: dwellio-app
+    newTag: local
+  - name: dwellio-web
+    newName: dwellio-web
+    newTag: local
+
+configMapGenerator:
+  - name: dwellio-config
+    behavior: merge
+    literals:
+      - APP_URL=http://dwellio.localhost:8090
+      - REVERB_ALLOWED_ORIGINS=dwellio.localhost
+      # Локально без TLS: Secure-cookie браузер по http просто не надіслав би (сесії «губилися» б).
+      - SESSION_SECURE_COOKIE=false
+      # $0: детерміновані Fake-драйвери, як у CI smoke. Ollama з кластера — окрема історія (див. runbook).
+      - AI_EMBEDDING_DRIVER=fake
+      - AI_LLM_DRIVER=fake
+      - AI_GENERATION_DRIVER=fake
+
+# Секрети: k8s/overlays/local/secrets.env (у .gitignore), генерує `make k8s-secrets` тим самим алфавітом,
+# що й Terraform для SSM. Хеш у назві Secret → зміна пароля перезапускає поди.
+# Увага: Secret у Kubernetes — це base64, а не шифрування. Захист — RBAC і шифрування etcd (у k3s —
+# --secrets-encryption); у проді джерело істини — SSM (overlays/prod, External Secrets).
+secretGenerator:
+  - name: dwellio-secrets
+    envs:
+      - secrets.env
+
+patches:
+  - target:
+      kind: Ingress
+      name: dwellio
+    patch: |-
+      - op: replace
+        path: /spec/rules/0/host
+        value: dwellio.localhost

@@ -1,0 +1,81 @@
+# Caddy у Kubernetes (День 22): sidecar поруч із php-fpm в одному поді `web`.
+#
+#   браузер ─▶ Ingress (TLS, Traefik) ─┬─▶ Service reverb:8080   /app/*   (WebSocket)
+#                                      └─▶ Service web:80 ─▶ Caddy :8080 ─┬─▶ статика з public/
+#                                                                         └─▶ 127.0.0.1:9000 FastCGI (php-fpm)
+#
+# Відмінності від docker/caddy/Caddyfile.prod:
+# - TLS і маршрутизація /app/* — на Ingress, тож тут лише HTTP на :8080 (непривілейований порт: Caddy
+#   працює не від root і без NET_BIND_SERVICE);
+# - php-fpm — у тому ж поді (спільний мережевий namespace), тому 127.0.0.1:9000, а не ім'я сервісу.
+{
+	admin off
+	auto_https off
+	metrics
+	servers {
+		protocols h1 h2c
+	}
+	servers :9180 {
+		name metrics
+	}
+}
+
+# Внутрішній listener для Prometheus. NetworkPolicy пускає в под лише :8080, тож :9180 поки нікому
+# не доступний — відкриємо, коли в кластері з'явиться Prometheus.
+:9180 {
+	handle /metrics {
+		root * /var/www/html/public
+		php_fastcgi 127.0.0.1:9000
+	}
+	handle /caddy/metrics {
+		metrics
+	}
+	handle {
+		respond 404
+	}
+}
+
+:8080 {
+	root * /var/www/html/public
+	encode zstd gzip
+
+	# HTTP API Reverb і метрики назовні не віддаємо (Ingress шле сюди все, крім /app/*).
+	@reverbApi path /apps/*
+	handle @reverbApi {
+		respond 404
+	}
+	@metrics path /metrics /metrics/*
+	handle @metrics {
+		respond 404
+	}
+
+	@build path /build/*
+	header @build Cache-Control "public, max-age=31536000, immutable"
+
+	handle {
+		php_fastcgi 127.0.0.1:9000 {
+			read_timeout 90s
+		}
+		file_server
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Frame-Options "DENY"
+		-Server
+		-X-Powered-By
+	}
+
+	# Без access-логу для kubelet-проб (/up кожні 10 с засмічував би логи).
+	@probe {
+		path /up
+		header User-Agent kube-probe/*
+	}
+	log_skip @probe
+	log {
+		output stdout
+		format json
+	}
+}

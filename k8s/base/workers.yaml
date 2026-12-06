@@ -1,0 +1,104 @@
+# Воркери черг RabbitMQ — по Deployment-у на чергу, як у compose.prod.yaml: генерація (довгі виклики LLM)
+# не блокує ембединги, і кожну чергу масштабує свій HPA.
+#
+# Життєвий цикл воркера в Kubernetes:
+# - SIGQUIT (STOPSIGNAL образу) → Laravel Worker дочитує поточну Job і виходить. terminationGracePeriodSeconds
+#   > --timeout, тож scale-down HPA чи деплой не обриває генерацію посеред виклику LLM (= повторна оплата).
+# - --max-jobs / --max-time / --memory → процес сам завершується з кодом 0, kubelet перезапускає контейнер
+#   (restartPolicy: Always). Так лікується повільний витік пам'яті в довгоживучому PHP-процесі.
+# - Проб немає: у queue:work немає HTTP-ендпоінта, а «процес живий» kubelet і так бачить. Завислий воркер
+#   ловить --timeout (pcntl alarm), а не liveness.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker-embeddings
+  labels:
+    app.kubernetes.io/name: worker-embeddings
+    app.kubernetes.io/component: worker
+spec:
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: worker-embeddings
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: worker-embeddings
+        app.kubernetes.io/component: worker
+        dwellio.io/php: "true"
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 150
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: dwellio-app
+          args: [php, artisan, queue:work, rabbitmq, --queue=embeddings, --timeout=120, --max-jobs=500, --max-time=3600, --memory=128]
+          envFrom:
+            - configMapRef:
+                name: dwellio-config
+            - secretRef:
+                name: dwellio-secrets
+          resources:
+            requests:
+              cpu: 50m
+              memory: 96Mi
+            limits:
+              memory: 160Mi
+          securityContext:
+            runAsUser: 82
+            runAsGroup: 82
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker-generation
+  labels:
+    app.kubernetes.io/name: worker-generation
+    app.kubernetes.io/component: worker
+spec:
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: worker-generation
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: worker-generation
+        app.kubernetes.io/component: worker
+        dwellio.io/php: "true"
+    spec:
+      automountServiceAccountToken: false
+      # > --timeout=270: на SIGQUIT воркер дочекає поточну генерацію.
+      terminationGracePeriodSeconds: 300
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: dwellio-app
+          args: [php, artisan, queue:work, rabbitmq, --queue=generation, --timeout=270, --max-jobs=200, --max-time=3600, --memory=128]
+          envFrom:
+            - configMapRef:
+                name: dwellio-config
+            - secretRef:
+                name: dwellio-secrets
+          resources:
+            requests:
+              cpu: 50m
+              memory: 96Mi
+            limits:
+              memory: 160Mi
+          securityContext:
+            runAsUser: 82
+            runAsGroup: 82
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]

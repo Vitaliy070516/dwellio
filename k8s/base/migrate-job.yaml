@@ -1,0 +1,56 @@
+# Міграції й топологія RabbitMQ (DLQ) — окремим Job, а не initContainer-ом у web:
+# - initContainer запускався б на КОЖНОМУ старті пода, зокрема коли HPA додає репліку під навантаженням —
+#   саме тоді, коли зайві запити до БД найменш доречні;
+# - кілька реплік стартують паралельно → гонка міграцій (--isolated її закриває, але старт усе одно чекає).
+#
+# Порядку «спершу БД, потім міграції» (depends_on у Compose) тут немає — і не треба: Job просто падає,
+# поки Postgres / RabbitMQ не готові, а Kubernetes перезапускає под з експоненційною паузою (backoffLimit).
+#
+# Job незмінний (spec.template immutable): новий образ = `kubectl delete job dwellio-migrate` перед
+# apply. Це робить `make k8s-deploy`; у проді — CD-крок або хук Argo CD / Helm.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: dwellio-migrate
+  labels:
+    app.kubernetes.io/name: migrate
+spec:
+  backoffLimit: 8
+  # Стеля на весь Job: міграції, що висять 10 хв, — інцидент, а не «ще почекаємо».
+  activeDeadlineSeconds: 600
+  # Завершений Job прибирається сам через годину: логи встигнемо прочитати, сміття не накопичиться.
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: migrate
+        dwellio.io/php: "true"
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: dwellio-app
+          # --isolated: атомарний lock у Redis — два Job-и (ручний і з CD) не підуть паралельно.
+          args: [sh, -c, "php artisan migrate --force --isolated && php artisan dwellio:rabbitmq-setup"]
+          envFrom:
+            - configMapRef:
+                name: dwellio-config
+            - secretRef:
+                name: dwellio-secrets
+          resources:
+            requests:
+              cpu: 50m
+              memory: 96Mi
+            limits:
+              memory: 192Mi
+          securityContext:
+            runAsUser: 82
+            runAsGroup: 82
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]

@@ -1,0 +1,169 @@
+# web = php-fpm + Caddy в ОДНОМУ поді (sidecar), а не два Deployment-и.
+#
+# Чому разом:
+# - версія коду: образи app і web збираються з одного коміту (той самий тег). В одному поді під час
+#   rolling update нова сторінка з /build/app-<новий-хеш>.css ніколи не потрапить на старий Caddy
+#   без цього файлу (404 на стилі посеред деплою);
+# - FastCGI по 127.0.0.1 — без мережевого хопу і без окремого Service для php-fpm;
+# - HPA масштабує пару цілком: на кожен php-fpm — свій Caddy, співвідношення не треба підбирати.
+# Ціна: Caddy і php-fpm не масштабуються окремо (статика дешева, тож це не проблема).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  labels:
+    app.kubernetes.io/name: web
+spec:
+  # replicas не задаємо: кількістю керує HPA (hpa.yaml). Явне поле тут при кожному `kubectl apply`
+  # скидало б масштаб, який виставив HPA.
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # Спершу новий под стає Ready, лише потім гасимо старий: деплой без простою навіть з 1 реплікою.
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: web
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: web
+        dwellio.io/php: "true"
+    spec:
+      # Токен ServiceAccount застосунку не потрібен (він не ходить в API Kubernetes). Без нього RCE
+      # у PHP не отримує навіть read-доступу до кластера.
+      automountServiceAccountToken: false
+      # Більше за process_control_timeout php-fpm (85 с): поточні запити встигають завершитись.
+      terminationGracePeriodSeconds: 90
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: php-fpm
+          image: dwellio-app
+          # STOPSIGNAL образу = SIGQUIT (php-fpm: м'яке завершення). Kubernetes бере сигнал з образу.
+          ports:
+            - name: fastcgi
+              containerPort: 9000
+          envFrom:
+            - configMapRef:
+                name: dwellio-config
+            - secretRef:
+                name: dwellio-secrets
+          resources:
+            # requests — те, що scheduler резервує і від чого HPA рахує % CPU.
+            requests:
+              cpu: 100m
+              memory: 160Mi
+            # Ліміт пам'яті як mem_limit у Compose (4 воркери fpm × ~40 МБ + OPcache, fpm-pool.conf).
+            # Ліміту CPU свідомо немає: CFS-throttling на сплесках дає p99-хвости гірші, ніж «сусід
+            # трохи пригальмує»; від галасливого сусіда захищають requests.
+            limits:
+              memory: 320Mi
+          # Startup: entrypoint будує кеші Laravel (artisan optimize) — дамо до 60 с, перш ніж
+          # liveness почне рахувати провали.
+          startupProbe:
+            exec:
+              command: [fpm-healthcheck.sh]
+            periodSeconds: 3
+            failureThreshold: 20
+          # Liveness — лише «чи живий пул fpm», без Laravel і БД: падіння Postgres не має
+          # перезапускати php-fpm (рестарт БД не вилікує, а лавина рестартів — додасть проблем).
+          livenessProbe:
+            exec:
+              command: [fpm-healthcheck.sh]
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          securityContext:
+            # USER у Dockerfile — ім'я (www-data), а runAsNonRoot вимагає числовий UID, щоб kubelet міг
+            # перевірити «не root» до старту. 82 = www-data в Alpine.
+            runAsUser: 82
+            runAsGroup: 82
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          lifecycle:
+            # Endpoint-и оновлюються асинхронно: після SIGTERM Ingress ще кілька секунд шле трафік на
+            # под. Пауза до сигналу = під час деплою без 502.
+            preStop:
+              sleep:
+                seconds: 5
+
+        - name: caddy
+          image: dwellio-web
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            # Caddy пише стан (autosave конфігу) у XDG-каталоги — це emptyDir, коренева ФС лише для читання.
+            - name: XDG_DATA_HOME
+              value: /data
+            - name: XDG_CONFIG_HOME
+              value: /config
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+            limits:
+              memory: 64Mi
+          # Readiness — через увесь ланцюжок Caddy → php-fpm → Laravel (/up не ходить у БД):
+          # под отримує трафік лише коли PHP реально відповідає.
+          readinessProbe:
+            httpGet:
+              path: /up
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 2
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 10
+            failureThreshold: 3
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
+          volumeMounts:
+            - name: caddyfile
+              mountPath: /etc/caddy
+              readOnly: true
+            - name: caddy-data
+              mountPath: /data
+            - name: caddy-config
+              mountPath: /config
+      volumes:
+        - name: caddyfile
+          configMap:
+            name: dwellio-caddy
+        - name: caddy-data
+          emptyDir:
+            sizeLimit: 16Mi
+        - name: caddy-config
+          emptyDir:
+            sizeLimit: 16Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  labels:
+    app.kubernetes.io/name: web
+spec:
+  selector:
+    app.kubernetes.io/name: web
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

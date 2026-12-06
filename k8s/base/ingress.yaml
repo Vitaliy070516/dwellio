@@ -1,0 +1,30 @@
+# Єдина точка входу ззовні (аналог Caddy :80/:443 у Compose). Host і TLS задають overlay-ї.
+# HTTP API Reverb (/apps/{id}/events) має йти в Caddy (а той відповідає 404), а не в Reverb.
+# За специфікацією pathType Prefix порівнює ЦІЛІ сегменти (/app ≠ /apps), але Traefik перетворює його на
+# PathPrefix(`/app`) — рядковий префікс, і /apps/... потрапляв у Reverb (знахідка smoke-тесту, День 22).
+# `/app/` закриває обидва випадки: Traefik — PathPrefix(`/app/`), а контролери за специфікацією кінцевий
+# слеш ігнорують. WebSocket-URL завжди /app/<key>, тож голий /app не потрібен.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: dwellio
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: dwellio.example.com
+      http:
+        paths:
+          - path: /app/
+            pathType: Prefix
+            backend:
+              service:
+                name: reverb
+                port:
+                  name: ws
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: web
+                port:
+                  name: http

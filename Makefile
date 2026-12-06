@@ -2,7 +2,7 @@
 SAIL := ./vendor/bin/sail
 
 .DEFAULT_GOAL := help
-.PHONY: help up up-ollama up-obs up-workers up-all down test stan pint pint-check artisan shell composer check test-js queue-setup worker worker-generation workers-restart reverb-logs build reindex ai-usage search-eval search-stats openapi openapi-check demo-up demo-url demo-check demo-down tf-fmt tf-validate aws-login aws-whoami tf-bootstrap-plan tf-bootstrap-apply tf-init tf-plan tf-apply tf-destroy prod-build prod-up prod-migrate prod-seed prod-down prod-ps prod-logs prod-stats prod-smoke prod-push prod-backup restore-drill prod-restore backup-list restore-drill-s3 obs-check secrets-test
+.PHONY: help up up-ollama up-obs up-workers up-all down test stan pint pint-check artisan shell composer check test-js queue-setup worker worker-generation workers-restart reverb-logs build reindex ai-usage search-eval search-stats openapi openapi-check demo-up demo-url demo-check demo-down tf-fmt tf-validate aws-login aws-whoami tf-bootstrap-plan tf-bootstrap-apply tf-init tf-plan tf-apply tf-destroy prod-build prod-up prod-migrate prod-seed prod-down prod-ps prod-logs prod-stats prod-smoke prod-push prod-backup restore-drill prod-restore backup-list restore-drill-s3 obs-check secrets-test k8s-cluster k8s-secrets k8s-images k8s-deploy k8s-seed k8s-smoke k8s-status k8s-validate k8s-stop k8s-delete
 
 help: ## Список команд
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-12s\033[0m %s\n",$$1,$$2}'
@@ -274,3 +274,68 @@ obs-check: ## promtool: конфіги Prometheus, правила алертів
 	docker run --rm -v $(CURDIR)/docker/alloy:/a:ro grafana/alloy:v1.22.0 fmt /a/config.alloy >/dev/null
 	docker run --rm -e APP_DOMAIN=localhost -v $(CURDIR)/docker/caddy/Caddyfile.prod:/etc/caddy/Caddyfile:ro caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile >/dev/null
 	@echo "obs-check: OK"
+
+# ---- Kubernetes (День 22): k3d у WSL2, Kustomize base + overlays/{local,prod} ----
+# --context явно в кожній команді: kubectl із чужим поточним контекстом не застосує dev-маніфести не туди.
+K8S_CTX = k3d-dwellio
+KUBECTL = kubectl --context $(K8S_CTX) -n dwellio
+K8S_URL ?= http://dwellio.localhost:8090
+
+k8s-cluster: ## Створити кластер k3d `dwellio` (Ingress на localhost:8090)
+	@if k3d cluster list dwellio >/dev/null 2>&1; then echo "кластер dwellio вже є (зупинено? k3d cluster start dwellio)"; \
+		else k3d cluster create --config k8s/k3d-config.yaml --wait; fi
+
+k8s-secrets: ## Згенерувати k8s/overlays/local/secrets.env (mode 600, не перезаписує)
+	@f=k8s/overlays/local/secrets.env; if [ -s $$f ]; then echo "$$f вже є — не чіпаю (паролі вже в томах)"; exit 0; fi; \
+	umask 077; alnum() { LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c $$1; }; \
+	{ echo "APP_KEY=$$(alnum 32)"; echo "DB_PASSWORD=$$(alnum 40)"; echo "REDIS_PASSWORD=$$(alnum 40)"; \
+	  echo "RABBITMQ_PASSWORD=$$(alnum 40)"; echo "REVERB_APP_KEY=$$(alnum 32)"; echo "REVERB_APP_SECRET=$$(alnum 40)"; \
+	  echo "ANTHROPIC_API_KEY="; echo "VOYAGEAI_API_KEY="; } > $$f; chmod 600 $$f; echo "створено $$f"
+
+k8s-images: prod-build ## Зібрати образи (git SHA), перетегувати в :local, імпортувати в k3d, перезапустити поди
+	docker tag ghcr.io/vitaliy070516/dwellio-app:$(PROD_TAG) dwellio-app:local
+	docker tag ghcr.io/vitaliy070516/dwellio-web:$(PROD_TAG) dwellio-web:local
+	k3d image import -c dwellio dwellio-app:local dwellio-web:local
+	@if $(KUBECTL) get deploy web >/dev/null 2>&1; then \
+		$(KUBECTL) rollout restart deploy/web deploy/reverb deploy/worker-embeddings deploy/worker-generation; fi
+
+k8s-deploy: ## kubectl apply --server-side -k overlays/local + Job міграцій + очікування rollout
+	$(KUBECTL) delete job dwellio-migrate --ignore-not-found
+	@# Server-side apply: злиття рахує API-сервер за власниками полів (managedFields). Client-side apply
+	@# порівнює з анотацією last-applied і вічно «змінює» volumeClaimTemplates StatefulSet-ів (знахідка Дня 22).
+	@# --force-conflicts: маніфести в Git — єдине джерело істини; replicas у web/воркерах не задано, тож
+	@# масштаб, який виставив HPA, ми не перехоплюємо.
+	kubectl --context $(K8S_CTX) apply --server-side --force-conflicts -k k8s/overlays/local
+	$(KUBECTL) wait --for=condition=complete job/dwellio-migrate --timeout=300s
+	$(KUBECTL) rollout status deploy/web --timeout=180s
+	$(KUBECTL) rollout status deploy/reverb --timeout=120s
+	$(KUBECTL) rollout status deploy/worker-embeddings --timeout=120s
+	$(KUBECTL) rollout status deploy/worker-generation --timeout=120s
+
+k8s-seed: ## 300 демо-квартир + ембединги в черзі (Fake-драйвер)
+	$(KUBECTL) exec deploy/web -c php-fpm -- php artisan db:seed --force
+	$(KUBECTL) exec deploy/web -c php-fpm -- php artisan listings:reindex
+
+k8s-smoke: ## scripts/smoke.sh проти Ingress кластера: make k8s-smoke [K8S_URL=...]
+	scripts/smoke.sh $(K8S_URL)
+
+k8s-status: ## Поди, HPA, PVC і споживання ресурсів
+	$(KUBECTL) get pods,hpa,pvc -o wide
+	-$(KUBECTL) top pods --containers
+
+k8s-validate: ## Збірка обох overlay-ів, синхронність копії конфігу RabbitMQ, server-side dry-run (якщо кластер є)
+	@tail -n +3 k8s/base/files/rabbitmq.conf | diff -q - docker/rabbitmq/rabbitmq.prod.conf >/dev/null \
+		|| { echo "k8s/base/files/rabbitmq.conf розійшовся з docker/rabbitmq/rabbitmq.prod.conf"; exit 1; }
+	@touch -a k8s/overlays/local/secrets.env
+	kubectl kustomize k8s/overlays/local >/dev/null
+	kubectl kustomize k8s/overlays/prod >/dev/null
+	@# dry-run не створює Namespace насправді — тож лише коли його вже створив перший k8s-deploy.
+	@if kubectl --context $(K8S_CTX) get namespace dwellio >/dev/null 2>&1; then \
+		kubectl --context $(K8S_CTX) apply --server-side --force-conflicts -k k8s/overlays/local --dry-run=server >/dev/null && echo "dry-run=server: OK"; fi
+	@echo "k8s-validate: OK"
+
+k8s-stop: ## Зупинити кластер (дані в томах лишаються; підняти — k3d cluster start dwellio)
+	k3d cluster stop dwellio
+
+k8s-delete: ## Видалити кластер разом з PVC (дані бази зникнуть)
+	k3d cluster delete dwellio

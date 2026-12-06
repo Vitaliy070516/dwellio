@@ -1,0 +1,76 @@
+# Прод-overlay: показує, ЧИМ прод відрізняється від локального кластера. Живого кластера під нього немає
+# (EKS ≈ $73/міс лише за control plane — поза FinOps-рамкою проєкту; прод — EC2 + Compose, ADR-006).
+# Перевіряється збіркою: `make k8s-validate` (kubectl kustomize + server-side dry-run на k3d).
+#
+# Відмінності від local:
+# - образи з GHCR з тегом = git SHA. CD-крок перед apply:
+#     (cd k8s/overlays/prod && kustomize edit set image dwellio-app=ghcr.io/vitaliy070516/dwellio-app:$SHA ...)
+#   а в GitOps (Argo CD / Flux) — коміт із цим тегом у репозиторій маніфестів;
+# - TLS на Ingress (cert-manager + Let's Encrypt), SESSION_SECURE_COOKIE лишається true з base;
+# - секрети НЕ генеруються Kustomize: Secret `dwellio-secrets` створює External Secrets Operator із
+#   SSM Parameter Store /dwellio/prod/* — те саме джерело, що читає scripts/fetch-secrets.sh (День 21);
+# - справжні драйвери AI (Claude, Voyage) з base;
+# - більше реплік і стеля HPA.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: dwellio
+
+resources:
+  - namespace.yaml
+  - ../../base
+  - external-secret.yaml
+
+images:
+  - name: dwellio-app
+    newName: ghcr.io/vitaliy070516/dwellio-app
+    # Замінює CD (git SHA). Нуль-тег навмисно не існує: забутий крок = ImagePullBackOff, а не «latest».
+    newTag: '000000000000'
+  - name: dwellio-web
+    newName: ghcr.io/vitaliy070516/dwellio-web
+    newTag: '000000000000'
+
+configMapGenerator:
+  - name: dwellio-config
+    behavior: merge
+    literals:
+      - APP_URL=https://dwellio.example.com
+      - REVERB_ALLOWED_ORIGINS=dwellio.example.com
+
+patches:
+  - target:
+      kind: Ingress
+      name: dwellio
+    patch: |-
+      - op: replace
+        path: /spec/rules/0/host
+        value: dwellio.example.com
+      - op: add
+        path: /spec/tls
+        value:
+          - hosts: [dwellio.example.com]
+            secretName: dwellio-tls
+      - op: add
+        path: /metadata/annotations
+        value:
+          cert-manager.io/cluster-issuer: letsencrypt
+          # http → https на рівні Ingress (Traefik): Caddy в поді TLS не бачить.
+          traefik.ingress.kubernetes.io/router.middlewares: kube-system-redirect-https@kubernetescrd
+  # Дві репліки web мінімум: вузол, що йде на оновлення, не забирає весь сайт.
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: web
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 2
+      - op: replace
+        path: /spec/maxReplicas
+        value: 6
+  - target:
+      kind: StatefulSet
+      name: pgsql
+    patch: |-
+      - op: replace
+        path: /spec/volumeClaimTemplates/0/spec/resources/requests/storage
+        value: 20Gi

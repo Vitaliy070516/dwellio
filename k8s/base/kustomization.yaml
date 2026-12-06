@@ -1,0 +1,40 @@
+# База Dwellio для Kubernetes (День 22). Сама по собі не деплоїться: немає Secret, host-а і тегів
+# образів — їх дають overlays/local (k3d) і overlays/prod.
+#
+#   kubectl kustomize k8s/overlays/local     # подивитися, що буде застосовано
+#   kubectl apply -k k8s/overlays/local      # застосувати (обгортка — make k8s-deploy)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: dwellio
+    # Лише metadata: selector Deployment-а незмінний після створення, тож мітки в ньому не чіпаємо.
+    includeSelectors: false
+
+resources:
+  - web.yaml
+  - reverb.yaml
+  - workers.yaml
+  - migrate-job.yaml
+  - data.yaml
+  - ingress.yaml
+  - hpa.yaml
+  - networkpolicy.yaml
+
+configMapGenerator:
+  # Хеш у назві (dwellio-config-<hash>) + автозаміна посилань у подах: зміна конфігу = rolling update.
+  # Звичайний ConfigMap без хешу змінився б «тихо» — поди жили б зі старим env до випадкового рестарту.
+  - name: dwellio-config
+    envs:
+      - app.env
+  - name: dwellio-caddy
+    files:
+      - files/Caddyfile
+  - name: dwellio-rabbitmq
+    files:
+      - files/rabbitmq.conf
+      - files/enabled_plugins
+
+# Образи в маніфестах — логічні імена (dwellio-app, dwellio-web). Реєстр і тег підставляють overlay-ї
+# (`images:`): base не знає, звідки тягнути образ і яка версія — це властивість середовища.

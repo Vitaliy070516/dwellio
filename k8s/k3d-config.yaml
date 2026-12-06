@@ -1,0 +1,26 @@
+# Локальний кластер k3d (k3s у Docker) для Дня 22. Створення: make k8s-cluster.
+#
+# Один server-вузол без agent-ів: кожен вузол k3d = окремий контейнер з kubelet і containerd (~300–500 МБ),
+# а на 16 ГБ поруч живуть Sail і локальний прод-стек. Багатовузловість тут нічого б не перевірила.
+# k3s «з коробки» дає все потрібне маніфестам: Traefik (Ingress), metrics-server (HPA),
+# local-path-provisioner (PVC), kube-router (NetworkPolicy).
+apiVersion: k3d.io/v1alpha5
+kind: Simple
+metadata:
+  name: dwellio
+servers: 1
+agents: 0
+# Версію k3s фіксуємо: «найновіша за замовчуванням» k3d = інший Kubernetes після оновлення бінарника.
+image: rancher/k3s:v1.35.5-k3s1
+ports:
+  # Ingress (Traefik) на localhost:8090. 80/8081/8088 уже зайняті Sail і прод-стеком у Compose.
+  - port: 8090:80
+    nodeFilters:
+      - loadbalancer
+options:
+  k3s:
+    extraArgs:
+      # Мережа подів за замовчуванням — та сама, що довірена в TRUSTED_PROXIES (k8s/base/app.env).
+      - arg: --cluster-cidr=10.42.0.0/16
+        nodeFilters:
+          - server:*
