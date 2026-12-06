@@ -665,11 +665,33 @@ dwellio/
 - Результати (RPS, p95, кількість подів у часі, де вузьке місце) — у `docs/load-testing.md`; вони ж — вхідні дані для 100× на Дні 27.
 - DoD тижня 4 з `docs/roadmap.md` закрито.
 
+*Результат Дня 23 (2026-12-06).* Звіт — [`docs/load-testing.md`](load-testing.md), запуск — [`docs/runbooks/k8s-local.md`](runbooks/k8s-local.md#навантажувальні-тести-день-23).
+- **Інструменти:** k6 2.4.0 у контейнері в мережі k3d (open model, `ramping-arrival-rate`, сходинки з `STAGES`); сценарії `loadtest/{search,crud,generation,hpa}.js`; `scripts/loadtest.sh` + `scripts/k8s-watch.sh` (HPA, Ready-поди, CPU web, пам'ять Redis у CSV); `scripts/loadtest-report.py` (зведення по вікнах, Markdown). Make: `k8s-load-up` / `k8s-load-down`, `load-search|crud|generation|hpa`, `k8s-deploy OVERLAY=…`.
+- **Overlay-ї `loadtest`** (без лімітів на IP, `DEMO_MODE=false`, без денних бюджетів токенів) і **`loadtest-io`** (+ `AI_FAKE_LATENCY_MS=400`: Fake-ембединг і Fake-розбір запиту «чекають на мережу»; новий параметр `dwellio.ai.fake_latency_ms`, за замовчуванням 0, Pest на затримку).
+- **Цифри:** под web тримає ≈ 40 RPS пошуку (межа — `pm.max_children=4`, закон Літтла, а не CPU), ≈ 33m CPU на RPS; CRUD ≥ 50 RPS p95 < 100 мс; система — ≈ 60–70 RPS змішаного трафіку, і стелю задає PostgreSQL. HPA: 1 → 3 поди за ≈ 90 с, плато на 61% проти цілі 70%, scale-down 3 → 1 за ≈ 7 хв.
+
+*Знахідки й виправлення:*
+- **Проби php-fpm під перевантаженням** (виправлено, `web.yaml`): readiness `/up` і liveness FastCGI-ping стояли в черзі тих самих 4 воркерів. Под ставав NotReady за 10 с → Traefik без endpoint-ів → 503 усім; ще трохи — і рестарт php-fpm на піку. Liveness → `tcpSocket: 9000` (master приймає з'єднання в backlog), readiness `failureThreshold` 2 → 6. Помилки на тому ж тесті: 7.8% → 4.8%, а на змішаному трафіку з HPA — 0 до провалу на 300–390 с (розділ 4 звіту).
+- **HPA відкалібровано** (`web.yaml`): `requests.cpu` php-fpm 100m → 1000m. Ціль 70% ≈ 20 RPS на под = половина ємності. Раніше HPA показував 300–1100% і тримав максимум подів від будь-якого навантаження.
+- **`queue:work --sleep=3` у воркері генерації** (виправлено → `--sleep=0.5` у k8s, обох Compose і Makefile): на порожній черзі старт генерації затримувався на 0–3 с. Час до `completed` (Fake): середнє 1.7 → 0.59 с, p95 3.3 → 0.62 с.
+- **`k8s-load-down` скидає глобальну денну стелю генерацій:** k6 зарахував 1 152 генерації, і після повернення демо-ліміту (50/добу) генерація була закрита до кінця доби (smoke впав на 429).
+
+*Перевірено:* усі сценарії на стенді (дати й сирі результати — `loadtest/results/`, у `.gitignore`); `make check` (Pint, PHPStan, OpenAPI, Pest 475, Vitest 38); `make k8s-validate`, `make obs-check`, `docker compose config` для обох Compose; `make k8s-smoke` після `k8s-load-down` — зелений, генерація до `completed`; `make k8s-load-up` після ручного `patch hpa` повернув `maxReplicas: 4` (server-side apply з `--force-conflicts` забирає поле назад).
+
+*Не перевірено:* довжина черги `embeddings` під час CRUD; WebSocket/Reverb під навантаженням (k6 опитував GET); кілька вузлів (k6 ділить CPU з кластером); причина провалу на 300–390 с HPA-тесту — лише непрямо (≈ 85% стелі бази + збурення на спільному вузлі). Зміни `--sleep` у Compose наживо не перезапускались (лише `config`).
+
+*Known issues Дня 23 (→ День 24):*
+- **Критично — Redis: кеш запитів пошуку з необмеженою кардинальністю + `noeviction`.** Вектор запиту — 32.9 КБ (серіалізований PHP-масив), TTL 24 год, `maxmemory 96mb` → ≈ 2 900 унікальних запитів, після чого падає запис **rate limiter-а й лічильників бюджету** → 500 на пошуку й генерації. З лімітом 30/хв один IP досягає цього за ≈ 100 хв. Варіанти — розділ 6.1 звіту.
+- **PostgreSQL — стеля системи:** FTS (`to_tsvector()` на кожен рядок) і trigram (`word_similarity()` без індексу) — Seq Scan, ≈ 62 з 65 мс CPU бази на пошук.
+- **HPA за CPU не бачить I/O:** з AI-затримкою 0.8 с под тримає 4.5 RPS, p95 22 с, 503 — а HPA на 15% CPU не додає подів. Рішення — таймаут / circuit breaker / bulkhead (уже в плані Дня 24) і масштабування за часткою зайнятих воркерів php-fpm (100×).
+- Fake-клієнти накопичують виклики в масивах (`embeddedTexts()`, `prompts()`) — у довгоживучому воркері з `driver=fake` це повільний витік пам'яті (рятують `--max-jobs` / `--memory`). Лише стенд і CI; на `[review]` Дня 25.
+
 **День 24 — стійкість і якість пошуку (бекенд)**
 - Гарячий шлях: окремий короткий таймаут ембедингу запиту, circuit breaker після збою провайдера, bulkhead — ліміт одночасних AI-викликів пошуку з миттєвою деградацією (known issues Дня 13).
 - Trigram-гілка через оператор `<%` + `SET LOCAL pg_trgm.word_similarity_threshold`, перевірка `EXPLAIN` і бенчмарк на ~30k рядків.
 - «Біля метро» — м'який буст ранжування замість жорсткого `WHERE ≤ 500 м` (known issue Дня 9).
-- DoD: `search:eval` не гірший за поточний, Pest на збій провайдера / таймаут / відкритий запобіжник.
+- **З Дня 23 (k6):** Redis — розділити «стан» (`noeviction`: бюджет, rate limit, pub/sub) і «кеш» (`allkeys-lru`) або хоча б зберігати вектор запиту як упаковані float32 (4 КБ замість 33) з коротшим TTL; FTS — збережена колонка `tsvector` + GIN замість `to_tsvector()` на кожен рядок; повторити `make load-hpa` і `make load-search MODE=uncached` для порівняння.
+- DoD: `search:eval` не гірший за поточний, Pest на збій провайдера / таймаут / відкритий запобіжник; `load-search MODE=uncached` не валить Redis.
 
 **День 25 — `[review]` + `[qa]` фінальний прохід**
 - Architecture tests меж модулів (`Search` не імпортує `Generation`, LLM лише в `AI`), пам'ять Reverb і воркерів у довгому прогоні, дублікати в черзі.
