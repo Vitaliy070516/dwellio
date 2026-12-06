@@ -2,7 +2,7 @@
 
 Мета: та сама версія коду, що пройшла локальний smoke-тест, працює на EC2 за HTTPS, з WebSocket і генерацією до `completed`. Вартість: ≈ $0.03/год за `t3.small` + публічний IPv4, лише поки інстанс живий.
 
-Передумова — [безпечний старт в AWS](aws-account-setup.md): bootstrap застосовано, профілі `dwellio-admin` і `dwellio-tf` налаштовано, бюджети активні.
+Передумова — [безпечний старт в AWS](aws-account-setup.md): bootstrap застосовано, профілі `dwellio-owner` і `dwellio-tf` налаштовано, бюджети активні.
 
 ```
 ноутбук (WSL2)                         GitHub                     AWS eu-north-1
@@ -72,7 +72,7 @@ make tf-apply
 
 ## 4. Деплой через Session Manager
 
-SSH і порт 22 закриті. Вхід — у консоль AWS як `dwellio-admin` (MFA): EC2 → Instances → `dwellio-prod-app` → **Connect → Session Manager**. Користувач `dwellio-tf` свідомо не має `ssm:StartSession`: людський shell на проді — виняток для першого деплою, а з Дня 17 деплоїть CI через SSM Run Command.
+SSH і порт 22 закриті. Вхід — у консоль AWS через Builder ID (MFA): EC2 → Instances → `dwellio-prod-app` → **Connect → Session Manager**. Користувач `dwellio-tf` свідомо не має `ssm:StartSession`: людський shell на проді — виняток для першого деплою, а з Дня 17 деплоїть CI через SSM Run Command.
 
 ```bash
 sudo -i

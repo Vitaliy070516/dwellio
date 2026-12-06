@@ -13,7 +13,7 @@ EC2 (t3.small)                                                 S3 dwellio-backup
 │        ├─ pg_restore --list (архів цілий?)     │              │ старих версій)                   │
 │        ├─ backups/ — 3 останні локально        │              └──────────────┬──────────────────┘
 │        └─ backups/metrics/*.prom ──▶ Alloy ──▶ Prometheus (DwellioBackup*)  │ GetObject — лише
-└───────────────────────────────────────────────┘                             │ dwellio-admin
+└───────────────────────────────────────────────┘                             │ dwellio-owner
                                      ноутбук оператора: make restore-drill-s3 ◀┘
 ```
 
@@ -68,10 +68,10 @@ Drill (`scripts/restore-drill.sh`): SHA-256 з маніфесту → однор
 make prod-backup restore-drill
 ```
 
-З S3 (дамп з проду; інстанс і `dwellio-tf` читати бакет не можуть — лише аварійний `dwellio-admin`):
+З S3 (дамп з проду; інстанс і `dwellio-tf` читати бакет не можуть — лише аварійний `dwellio-owner`):
 
 ```bash
-make aws-login p=dwellio-admin
+make aws-login p=dwellio-owner
 ```
 
 ```bash
@@ -91,11 +91,11 @@ make restore-drill-s3 key=pg_dump/2026/12/04/dwellio-20261204T013512Z.dump
 1. Ноутбук: обрати дамп (`make backup-list`) і зробити два presigned URL на 15 хв — сервер отримує одноразовий доступ до двох об'єктів, а не право читати бакет:
 
 ```bash
-make aws-login p=dwellio-admin
+make aws-login p=dwellio-owner
 ```
 
 ```bash
-docker run --rm -u $(id -u):$(id -g) -e HOME=/tmp -v $HOME/.aws:/tmp/.aws amazon/aws-cli:2.32.0 s3 presign --profile dwellio-admin --expires-in 900 s3://<bucket>/<key>.dump
+docker run --rm -u $(id -u):$(id -g) -e HOME=/tmp -v $HOME/.aws:/tmp/.aws amazon/aws-cli:2.32.0 s3 presign --profile dwellio-owner --expires-in 900 s3://<bucket>/<key>.dump
 ```
 
 (і те саме для `<key>.manifest.json`)

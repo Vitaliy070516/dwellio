@@ -13,6 +13,7 @@
 | [004](004-ai-sdk-choice.md) | Laravel AI SDK замість Prism | Прийнято |
 | [005](005-reverb-streaming-from-worker.md) | Reverb і стрімінг із воркера | Прийнято |
 | [006](006-ec2-instance-size.md) | `t3.small` проти `t3.micro` + swap для prod-light | Прийнято |
+| [007](007-aws-access-projects-model.md) | Доступ до AWS: Builder ID + ланцюжок ролей замість IAM-користувачів | Прийнято |
 
 ## Шаблон
 

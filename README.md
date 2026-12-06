@@ -283,7 +283,7 @@ make prod-build prod-up prod-migrate prod-seed prod-smoke
 make prod-backup restore-drill
 ```
 
-- **AWS** — з тижня 3, за [ранбуком безпечного старту](docs/runbooks/aws-account-setup.md): root лише з MFA і для білінгу, IAM-користувачі з MFA `dwellio-admin` (bootstrap) і `dwellio-tf` (щодня), ліміти в консолях Anthropic / Voyage, `terraform destroy` після демо.
+- **AWS** — з тижня 3, за [ранбуком безпечного старту](docs/runbooks/aws-account-setup.md): вхід через AWS Builder ID з MFA, ланцюжок ролей без IAM-користувачів і access keys: `dwellio-owner` (bootstrap) → `dwellio-terraform-deployer` (щодня, [ADR-007](docs/adr/007-aws-access-projects-model.md)), ліміти в консолях Anthropic / Voyage, `terraform destroy` після демо.
 - **Kubernetes** — дні 22–23: Kustomize overlays, HPA, k3d, навантаження k6.
 
 ## System Design & SRE

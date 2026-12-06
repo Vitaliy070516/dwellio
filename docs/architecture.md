@@ -369,7 +369,7 @@ dwellio/
 - Ліміти витрат у консолях Anthropic і Voyage (запобіжник білінгу поверх $-стелі застосунку).
 
 *Як реалізовано (2026-11-26):*
-- **Ручну частину оформлено ранбуком** `docs/runbooks/aws-account-setup.md` (кроки 1–4, 6, 8: Free Plan, root + MFA без ключів, IAM-користувачі `dwellio-admin` / `dwellio-tf` з MFA й без access keys, spend limits в Anthropic / Voyage). Кроки консолі не автоматизуємо: це корінь довіри для самого Terraform. Сам акаунт створюєш ти за ранбуком; код до нього готовий і пройшов `validate`.
+- **Ручну частину оформлено ранбуком** `docs/runbooks/aws-account-setup.md` (кроки 1–4, 6, 8: Free Plan, root + MFA без ключів, IAM-користувачі `dwellio-admin` / `dwellio-tf` з MFA й без access keys (з Дня 21 замінено на Builder ID + роль deployer, ADR-007), spend limits в Anthropic / Voyage). Кроки консолі не автоматизуємо: це корінь довіри для самого Terraform. Сам акаунт створюєш ти за ранбуком; код до нього готовий і пройшов `validate`.
 - **`terraform/bootstrap`** — окремий стек із локальним state (секретів у ньому немає), який переживає `destroy` проду:
   - state-бакет `dwellio-tfstate-{account_id}` (ім'я детерміноване з ID акаунта — без `CHANGE-ME`): versioning, SSE-S3, public access block, TLS-only, lifecycle на старі версії (10 останніх / 90 днів), `prevent_destroy`;
   - **два бюджети замість одного.** Знахідка: бюджет за замовчуванням рахує витрати *після* кредитів, тобто на Free Plan показує $0 і ніколи не спрацює. Тому `dwellio-net-spend` ($1, `include_credit = true` — гроші з картки) і `dwellio-credit-burn` ($15/міс, `include_credit = false` — швидкість витрати кредитів; 50/80% факт + 100% прогноз). Бюджет із `envs/prod` перенесено сюди: `terraform destroy` вимикав би алерти разом із сервером;
@@ -441,7 +441,7 @@ dwellio/
 
 *Known issues Дня 16:*
 - **Перший деплой ще не виконано на AWS:** акаунт / AWS-профілі на цій машині не налаштовані (у `~/.aws` немає профілів, bootstrap не застосовано). Усе, крім `apply` і деплою, перевірено локально.
-- Людський shell на проді — під `dwellio-admin` (у `dwellio-tf` немає `ssm:StartSession`, а deployer-політика близька до ліміту 6 144 символи). Свідомо: з Дня 17 деплоїть CI через SSM Run Command.
+- Людський shell на проді — під `dwellio-owner` (у `dwellio-tf` немає `ssm:StartSession`, а deployer-політика близька до ліміту 6 144 символи). Свідомо: з Дня 17 деплоїть CI через SSM Run Command.
 - ~~Образи пушаться з ноутбука PAT-токеном~~ — закрито на Дні 17: CI публікує їх через `GITHUB_TOKEN`.
 - `user_data` тягне `docker-compose` `latest` з GitHub: невідтворювано. Закріпити версію (або пакет із репозиторію AL2023) разом з AMI на Дні 18.
 - Секрети в `.env.prod` на диску сервера (600, root) — до Дня 18 (SSM Parameter Store). Пароль Redis видно в `ps` усередині контейнера (`--requirepass`); прибирається конфіг-файлом із секретом на Дні 18.
@@ -548,7 +548,7 @@ dwellio/
 - **Алерти:** `DwellioBackupFailed` (одразу), `DwellioBackupStale` (> 26 год, `for: 15m` на нічний catch-up), `DwellioBackupNeverRan` (`up{job="backup"} == 1 unless …` замість `absent()`: на dev-стеку без цілі `backup` absent горів би завжди). 4 нові unit-тести promtool. Знахідка: тест з `interval: 1h` проходив «на порожнечі» — між точками далі за 5 хв lookback ряд зникає; інтервал 5m.
 - **`scripts/restore-drill.sh`:** SHA-256 → одноразовий `pgvector/pgvector:pg<major з маніфесту>` з `--network none` → `pg_restore --exit-on-error` під тим самим користувачем, що на проді → звірка відбитка (`scripts/verify-manifest.py`) → індекси валідні → KNN через `listing_embeddings_hnsw_idx` знаходить сам себе на відстані 0 → заміри. Знахідка: `pg_isready` через сокет відповідає «готово» ще тимчасовому init-серверу образу, тому `-h 127.0.0.1`.
 - **`scripts/restore-prod.sh`** — справжнє відновлення: спершу drill на тому самому дампі (битий дамп виявляється до `DROP`), підтвердження ім'ям проєкту, зупинка `web`/`app`/Reverb/воркерів, `DROP DATABASE … WITH (FORCE)` → `pg_restore` → `ANALYZE` → звірка → `docker start` тих самих контейнерів → healthcheck-и. Упало посередині — застосунок лишається зупиненим. Знахідка: `docker exec -i` у drill «з'їдав» stdin, з якого потім читалося підтвердження → drill тепер з `</dev/null`.
-- **Доступ до дампів:** інстанс — лише `PutObject`, `dwellio-tf` — лише `ListBucket`, читає тільки аварійний `dwellio-admin`; на сервер дамп потрапляє через presigned URL на 15 хв, а не через право читати бакет.
+- **Доступ до дампів:** інстанс — лише `PutObject`, `dwellio-tf` — лише `ListBucket`, читає тільки аварійний `dwellio-owner`; на сервер дамп потрапляє через presigned URL на 15 хв, а не через право читати бакет.
 - **CI:** `ci-smoke.sh` після smoke бекапить живий стек і проганяє drill — несумісна з `pg_restore` зміна схеми падає в PR.
 - **Make:** `prod-backup`, `restore-drill [f=]`, `prod-restore [f=]`, `backup-list`, `restore-drill-s3 key=` (бакет — з `terraform.tfvars`).
 

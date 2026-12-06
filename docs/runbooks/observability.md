@@ -32,10 +32,10 @@ make obs-check
 
 ## 2. На сервері: Grafana через SSM port forwarding
 
-Без SSH, без відкритого порту 3000 і без публічної адреси Grafana. Потрібен [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html) і профіль `dwellio-admin`:
+Без SSH, без відкритого порту 3000 і без публічної адреси Grafana. Потрібен [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html) і профіль `dwellio-owner`:
 
 ```bash
-aws ssm start-session --profile dwellio-admin --region eu-north-1 --target "$(terraform -chdir=terraform/envs/prod output -raw instance_id)" --document-name AWS-StartPortForwardingSession --parameters '{"portNumber":["3000"],"localPortNumber":["3000"]}'
+aws ssm start-session --profile dwellio-owner --region eu-north-1 --target "$(terraform -chdir=terraform/envs/prod output -raw instance_id)" --document-name AWS-StartPortForwardingSession --parameters '{"portNumber":["3000"],"localPortNumber":["3000"]}'
 ```
 
 Поки сесія відкрита — http://localhost:3000 на ноутбуці. Пароль адміністратора лежить у `/opt/dwellio/.env.prod` на сервері (з Дня 18 — у SSM Parameter Store).
