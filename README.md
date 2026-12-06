@@ -284,7 +284,11 @@ make prod-backup restore-drill
 ```
 
 - **AWS** — з тижня 3, за [ранбуком безпечного старту](docs/runbooks/aws-account-setup.md): вхід через AWS Builder ID з MFA, ланцюжок ролей без IAM-користувачів і access keys: `dwellio-owner` (bootstrap) → `dwellio-terraform-deployer` (щодня, [ADR-007](docs/adr/007-aws-access-projects-model.md)), ліміти в консолях Anthropic / Voyage, `terraform destroy` після демо.
-- **Kubernetes** — дні 22–23: Kustomize overlays, HPA, k3d, навантаження k6.
+- **Kubernetes** ([ранбук](docs/runbooks/k8s-local.md), [`k8s/`](k8s)): k3d у WSL2, Kustomize `base` + overlays `local` / `prod`. php-fpm і Caddy — одним подом (одна версія коду під час rolling update), Reverb і воркери — окремими Deployment-ами з HPA, Postgres / Redis / RabbitMQ — StatefulSet-и з PVC за NetworkPolicy, міграції — Job. `scripts/smoke.sh` проходить через Ingress кластера до генерації `completed`. Секрети в prod-overlay — External Secrets з SSM. Навантаження k6 і HPA під ним — день 23.
+
+```bash
+make k8s-cluster k8s-secrets k8s-images k8s-deploy k8s-seed k8s-smoke
+```
 
 ## System Design & SRE
 

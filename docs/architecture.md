@@ -623,6 +623,43 @@ dwellio/
 - KEDA (масштабування за довжиною черги RabbitMQ) не робимо — лише як аргумент у розділі про 100× (ADR-002 уже його згадує).
 - DoD: `kubectl apply -k overlays/local` піднімає стек; пошук і генерація до `completed` працюють у кластері.
 
+*Результат Дня 22 (2026-12-06).* Ранбук — [`docs/runbooks/k8s-local.md`](runbooks/k8s-local.md).
+- **Кластер:** k3d v5.9.0, k3s `v1.35.5-k3s1` (версію зафіксовано в `k8s/k3d-config.yaml`), 1 server-вузол без agent-ів, Ingress (Traefik) на `localhost:8090`. З коробки: metrics-server (HPA), local-path (PVC), kube-router (NetworkPolicy).
+- **`k8s/base`:** `web` = php-fpm + Caddy sidecar в одному поді (одна версія коду в парі під час rolling update, FastCGI по 127.0.0.1); `reverb`; `worker-embeddings` і `worker-generation`; Job `dwellio-migrate` (`migrate --isolated` + топологія RabbitMQ, ретраї з backoff замість `depends_on`); StatefulSet-и `pgsql` / `redis` / `rabbitmq` з PVC і headless Service; Ingress (`/app/` → Reverb, решта → Caddy); HPA за CPU (web 1–4, embeddings 1–3, generation 1–2); NetworkPolicy (default deny, сховища — лише від подів `dwellio.io/php`, їхній egress — лише DNS). ConfigMap / Secret — генератори Kustomize з хешем у назві: зміна конфігу = rolling update.
+- **Безпека подів:** `automountServiceAccountToken: false`, PHP — uid 82, Caddy — uid 1000 з read-only root FS, `drop: [ALL]`, seccomp `RuntimeDefault`; namespace — PSA `baseline` enforce + `restricted` warn/audit. `TRUSTED_PROXIES=10.42.0.0/16` — край тепер Traefik, справжній IP лише в X-Forwarded-For.
+- **`overlays/local`:** образи `dwellio-{app,web}:local` через `k3d image import` (без реєстру), Fake-драйвери AI, http без Secure-cookie, Secret із `secrets.env` (`make k8s-secrets`, 600, у `.gitignore`). **`overlays/prod`:** GHCR з тегом = git SHA (CD — `kustomize edit set image`), TLS через cert-manager, `ExternalSecret` з SSM `/dwellio/prod/*`, web мін. 2 репліки, PVC Postgres 20Gi. Живого прод-кластера немає (EKS ≈ $73/міс за control plane) — перевіряється збіркою.
+- **Makefile:** `k8s-cluster`, `k8s-secrets`, `k8s-images`, `k8s-deploy` (server-side apply + Job + rollout), `k8s-seed`, `k8s-smoke`, `k8s-status`, `k8s-validate`, `k8s-stop`, `k8s-delete`.
+
+*Знахідки:*
+- **Traefik трактує `pathType: Prefix` як рядковий префікс:** `/app` ловив і `/apps/{id}/events`, тож HTTP API Reverb був доступний ззовні (smoke: 401 від Reverb замість 404 від Caddy). Виправлено шляхом `/app/`.
+- **`lifecycle.stopSignal` мовчки відкидається** API-сервером 1.35 (alpha-прапорець `ContainerStopSignals`): `apply` щоразу писав `configured`, а в живому об'єкті поля не було. Reverb отримував би SIGQUIT (аварійне завершення). Замінено на `preStop`: пауза 3 с → `kill -TERM 1` (tini пересилає Reverb). У логах — `Gracefully terminating connections`, под завершується за ~5 с.
+- **Client-side apply і `volumeClaimTemplates`:** список без merge-ключа, сервер дописує `status` → StatefulSet-и «змінювались» на кожному apply. Перейшли на server-side apply (`--server-side --force-conflicts`; `replicas` у Deployment-ах під HPA не задано, тож масштаб HPA не перехоплюємо). Після переходу `kubectl diff` — без змін.
+- **Проби RabbitMQ їли CPU:** кожен `rabbitmq-diagnostics` — окрема Erlang VM; ping кожні 15 с + status кожні 30 с = 0.3–0.9 CPU при порожніх чергах (брокер у `top` — 0%). Readiness → TCP-порт AMQP, liveness → `ping` раз на хвилину: 9–74m у спокої.
+- **Docker Desktop (containerd image store) + `k3d image import`:** мультиплатформні образи (pgvector, redis, rabbitmq) імпортуються «успішно», але в containerd вузла їх немає — у tar є індекс з посиланнями на інші платформи без їхніх шарів. Обхід: `docker save --platform linux/amd64` у tar → `k3d image import <tar>`. Власні образи (одна платформа) імпортуються напряму.
+- **PostgreSQL і `fsGroup`:** свідомо без нього — kubelet зробив би `chmod g+rwX` на томі, а Postgres не стартує з PGDATA ширшим за 0750.
+
+*Перевірено:*
+- Перший `make k8s-deploy` на порожньому кластері: Job міграцій — 3 падіння (DNS `redis` ще не існував: у headless Service немає записів, доки под не Ready) і успіх на 4-й спробі; воркери — по 3 рестарти до готовності RabbitMQ, далі стабільно. Тобто порядок старту без `depends_on` самовідновлюється.
+- `make k8s-seed` (275 квартир у черзі ембедингів) → HPA підняв `worker-embeddings` до 3, `web` — до 2; metrics-server бачить CPU.
+- `make k8s-smoke` через Ingress: `/up`, заголовки безпеки, immutable-статика, `/apps/*` → 404, `/api/listings`, `/api/search`, WebSocket 101, генерація до `completed`.
+- NetworkPolicy: под без мітки → `pgsql:5432` не відповідає; под з `dwellio.io/php=true` і `web` → доступ є.
+- `make k8s-validate`: обидва overlay-ї збираються, копія конфігу RabbitMQ збігається з `docker/rabbitmq/rabbitmq.prod.conf`, server-side dry-run — OK.
+- Пам'ять: вузол k3d ≈ 1.7 ГБ разом із системними подами (стек у спокої: Postgres 50 МіБ, RabbitMQ ~110 МіБ за власним обліком, кожен php-fpm 40–60 МіБ).
+
+*Не перевірено:*
+- `overlays/prod` наживо (немає кластера, cert-manager і External Secrets Operator) — лише збирається.
+- Справжній IP клієнта через `TRUSTED_PROXIES=10.42.0.0/16` (ліміти «на IP») — конфігурацію пояснено, але окремого тесту не було.
+- Масштабування HPA під HTTP-навантаженням — День 23 (k6).
+
+*Known issues Дня 22:*
+- kube-router застосовує NetworkPolicy до нового пода із затримкою ~1–2 с: перше з'єднання PHP-пода до сховища може не пройти. Readiness `/up` не ходить у БД, тож новий под від HPA може отримати трафік у цей проміжок.
+- `FailedPreStopHook` в подіях при кожній зупинці Reverb: контейнер завершується, поки хук ще «спить». Це шум, а не помилка; зникне, коли `ContainerStopSignals` стане beta (тоді — `lifecycle.stopSignal: SIGTERM`).
+- Воркери, що виходять за `--max-jobs` раніше ніж за 10 хв роботи, отримують експоненційну паузу перезапуску від kubelet (CrashLoopBackOff рахує й вихід з кодом 0).
+- HPA воркерів за CPU — слабкий сигнал для I/O-bound генерації; правильно — KEDA за довжиною черги (аргумент для 100×).
+- PHP-поди без `readOnlyRootFilesystem`: код недоступний на запис через власника (root), але `bootstrap/cache` з образу довелося б копіювати в emptyDir initContainer-ом.
+- Job міграцій незмінний: новий образ потребує `delete job` перед apply (робить `make k8s-deploy`; у проді — CD-крок або хук Argo CD).
+- Сховища в кластері — лише для стенду; у хмарі — RDS / ElastiCache / Amazon MQ або оператори.
+
 **День 23 — навантаження і HPA**
 - k6-сценарії: пошук (з кешем і без), CRUD, генерація (Fake-драйвер, щоб не палити токени). HPA масштабує web під навантаженням.
 - Результати (RPS, p95, кількість подів у часі, де вузьке місце) — у `docs/load-testing.md`; вони ж — вхідні дані для 100× на Дні 27.
