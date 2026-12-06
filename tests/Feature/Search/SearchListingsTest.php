@@ -15,17 +15,6 @@ use App\Modules\Search\Enums\SearchMode;
 use Illuminate\Support\Facades\DB;
 
 /**
- * @param  array<string, mixed>  $attributes
- */
-function indexed(array $attributes = []): Listing
-{
-    $listing = Listing::factory()->create(['status' => ListingStatus::Active, ...$attributes]);
-    app(EmbedListing::class)->handle($listing);
-
-    return $listing;
-}
-
-/**
  * @return list<int>
  */
 function searchIds(string $query, SearchFilters $explicit = new SearchFilters): array

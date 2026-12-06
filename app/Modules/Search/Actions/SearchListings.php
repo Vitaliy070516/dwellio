@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace App\Modules\Search\Actions;
 
-use App\Modules\AI\Contracts\EmbeddingClient;
+use App\Modules\AI\Contracts\QueryEmbeddingClient;
 use App\Modules\AI\DTO\Embedding;
 use App\Modules\AI\Exceptions\EmbeddingFailedException;
 use App\Modules\AI\Exceptions\InvalidEmbeddingException;
@@ -18,10 +18,10 @@ use App\Modules\Search\Enums\DegradationReason;
 use App\Modules\Search\Enums\MatchSource;
 use App\Modules\Search\Enums\SearchCache;
 use App\Modules\Search\Enums\SearchMode;
+use App\Modules\Search\Services\QueryCache;
 use App\Modules\Search\Services\SearchCacheStats;
 use App\Modules\Search\Support\ListingFilterSql;
 use App\Modules\Search\Support\QueryNormalizer;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use stdClass;
@@ -40,8 +40,9 @@ final readonly class SearchListings
 {
     public function __construct(
         private ParseSearchQuery $parser,
-        private EmbeddingClient $embeddings,
+        private QueryEmbeddingClient $embeddings,
         private SearchCacheStats $stats,
+        private QueryCache $cache,
     ) {}
 
     public function handle(string $query, SearchFilters $explicit = new SearchFilters, ?int $limit = null): SearchResult
@@ -58,7 +59,7 @@ final readonly class SearchListings
 
         if ($parsed->semanticText === '' || ($vector === null && $tsQuery === null)) {
             return new SearchResult(
-                $this->filtersOnly($parsed->filters, $limit),
+                $this->filtersOnly($parsed->filters, $parsed->nearMetroM, $limit),
                 SearchMode::FiltersOnly,
                 $parsed,
                 embeddingFailure: $embeddingFailure,
@@ -77,19 +78,21 @@ final readonly class SearchListings
     }
 
     /**
-     * Вектор запиту. Кешуємо в Redis (FinOps: повторні запити не платять за токени),
-     * ключ містить модель, бо вектори різних моделей непорівнянні.
+     * Вектор запиту. Кешуємо в Redis кешу (FinOps: повторні запити не платять за токени),
+     * ключ містить модель, бо вектори різних моделей непорівнянні; v2 — формат float32 (День 24).
+     *
+     * Клієнт — QueryEmbeddingClient: короткий таймаут, запобіжник і bulkhead. Його відмова приходить
+     * як EmbeddingFailedException і деградує пошук так само, як падіння провайдера.
      *
      * @return list<float>|DegradationReason причина замість вектора = пошук деградує до тексту
      */
     private function queryVector(string $text): array|DegradationReason
     {
-        $key = sprintf('search:qvec:%s:%s', $this->embeddings->model(), QueryNormalizer::hash($text));
+        $key = sprintf('search:qvec:v2:%s:%s', $this->embeddings->model(), QueryNormalizer::hash($text));
 
-        /** @var list<float>|null $cached */
-        $cached = Cache::get($key);
-        $this->stats->record(SearchCache::QueryEmbedding, hit: is_array($cached));
-        if (is_array($cached)) {
+        $cached = $this->cache->vector($key);
+        $this->stats->record(SearchCache::QueryEmbedding, hit: $cached !== null);
+        if ($cached !== null) {
             return $cached;
         }
 
@@ -105,7 +108,7 @@ final readonly class SearchListings
             };
         }
 
-        Cache::put($key, $embedding->vector, config()->integer('dwellio.search.query_embedding_ttl'));
+        $this->cache->putVector($key, $embedding->vector, config()->integer('dwellio.search.query_embedding_ttl'));
 
         return $embedding->vector;
     }
@@ -129,9 +132,10 @@ final readonly class SearchListings
     private function ranked(ParsedQuery $parsed, ?array $vector, ?string $tsQuery, int $limit): array
     {
         $candidates = config()->integer('dwellio.search.candidates');
+        $rrfK = config()->integer('dwellio.search.rrf_k');
         [$where, $whereBindings] = ListingFilterSql::build($parsed->filters);
 
-        // Вирази в FTS і trigram збігаються з виразами GIN-індексів із міграції listings.
+        // Вираз trigram збігається з виразом GIN-індексу listings_trgm_idx; FTS читає збережену колонку search_tsv.
         $doc = "(listings.title || ' ' || listings.description)";
 
         $ctes = [];
@@ -155,22 +159,25 @@ final readonly class SearchListings
         if ($tsQuery !== null) {
             $names['fts'] = MatchSource::FullText;
             $names['trgm'] = MatchSource::Trigram;
+            // search_tsv — збережена колонка з GIN (День 24): to_tsvector() не рахується на кожен рядок.
             $ctes[] = "fts AS (
                 SELECT id, ROW_NUMBER() OVER (ORDER BY score DESC, id) AS rnk FROM (
-                    SELECT listings.id, ts_rank_cd(to_tsvector('simple', {$doc}), q.tsq) AS score
+                    SELECT listings.id, ts_rank_cd(listings.search_tsv, q.tsq) AS score
                     FROM listings, to_tsquery('simple', ?) AS q(tsq)
-                    WHERE {$where} AND to_tsvector('simple', {$doc}) @@ q.tsq
+                    WHERE {$where} AND listings.search_tsv @@ q.tsq
                     ORDER BY score DESC, listings.id LIMIT ?
                 ) t
             )";
             $bindings = [...$bindings, $tsQuery, ...$whereBindings, $candidates];
 
             // Trigram ловить відмінки й одруківки («котом» ~ «кіт»), де точний FTS мовчить.
+            // Оператор `<%` (а не word_similarity() >= x) — щоб працював GIN-індекс gin_trgm_ops;
+            // поріг задає SET LOCAL pg_trgm.word_similarity_threshold у транзакції нижче.
             $ctes[] = "trgm AS (
                 SELECT id, ROW_NUMBER() OVER (ORDER BY score DESC, id) AS rnk FROM (
                     SELECT listings.id, word_similarity(?, {$doc}) AS score
                     FROM listings
-                    WHERE {$where} AND word_similarity(?, {$doc}) >= 0.3
+                    WHERE {$where} AND ? <% {$doc}
                     ORDER BY score DESC, listings.id LIMIT ?
                 ) t
             )";
@@ -184,17 +191,36 @@ final readonly class SearchListings
             $names,
         ));
 
+        // М'який буст «біля метро»: лише переставляє кандидатів, яких уже знайшли гілки, і нічого не відсікає.
+        [$boost, $boostBindings] = self::metroBoost($parsed->nearMetroM, 'listings.metro_distance_m');
+
         // json_object_agg збирає «гілка → позиція» в тому ж проході, що й RRF: пояснення збігу без другого запиту.
-        $sql = 'WITH '.implode(', ', $ctes)."
-            SELECT id, SUM(1.0 / (? + rnk)) AS score, json_object_agg(src, rnk) AS ranks
-            FROM ({$union}) ranked
-            GROUP BY id
-            ORDER BY score DESC, id
+        $sql = 'WITH '.implode(', ', $ctes).",
+            fused AS (
+                SELECT id, SUM(1.0 / (? + rnk)) AS rrf, json_object_agg(src, rnk) AS ranks
+                FROM ({$union}) ranked
+                GROUP BY id
+            )
+            SELECT fused.id, fused.rrf + {$boost} / (? + 1) AS score, fused.ranks
+            FROM fused JOIN listings ON listings.id = fused.id
+            ORDER BY score DESC, fused.id
             LIMIT ?";
-        $bindings = [...$bindings, config()->integer('dwellio.search.rrf_k'), $limit];
+        $bindings = [...$bindings, $rrfK, ...$boostBindings, $rrfK, $limit];
+
+        // SET LOCAL живе до кінця транзакції: поріг не «протікає» в інші запити того ж з'єднання (і крізь пулер
+        // у режимі transaction). set_config(…, true) = SET LOCAL, але з біндінгом замість інтерполяції.
+        $rows = DB::transaction(static function () use ($sql, $bindings, $tsQuery): array {
+            if ($tsQuery !== null) {
+                DB::select("SELECT set_config('pg_trgm.word_similarity_threshold', ?, true)", [
+                    (string) config()->float('dwellio.search.trigram_threshold'),
+                ]);
+            }
+
+            return DB::select($sql, $bindings);
+        });
 
         $matches = [];
-        foreach (DB::select($sql, $bindings) as $row) {
+        foreach ($rows as $row) {
             if (! $row instanceof stdClass || ! is_numeric($row->id ?? null)) {
                 continue;
             }
@@ -208,6 +234,25 @@ final readonly class SearchListings
         }
 
         return $matches;
+    }
+
+    /**
+     * SQL-вираз «близькість до метро» ∈ [0, weight]: weight до бажаної відстані, далі лінійно до 0 на подвійній.
+     * Метро невідоме (NULL) → 0: не караємо, але й не піднімаємо. Немає вподобання → константа 0.
+     *
+     * @return array{0: string, 1: list<float|int>}
+     */
+    private static function metroBoost(?int $nearMetroM, string $column): array
+    {
+        $weight = config()->float('dwellio.search.metro_boost_weight');
+        if ($nearMetroM === null || $nearMetroM <= 0 || $weight <= 0.0) {
+            return ['0', []];
+        }
+
+        return [
+            "? * COALESCE(LEAST(1.0, GREATEST(0.0, 2.0 - {$column}::float / ?)), 0)",
+            [$weight, $nearMetroM],
+        ];
     }
 
     /** @return array<value-of<MatchSource>, int> */
@@ -226,14 +271,21 @@ final readonly class SearchListings
         return $ranks;
     }
 
-    /** @return list<Listing> */
-    private function filtersOnly(SearchFilters $filters, int $limit): array
+    /**
+     * Немає тексту для ранжування: свіжі спершу, а з вподобанням «біля метро» — ближчі до метро спершу.
+     *
+     * @return list<Listing>
+     */
+    private function filtersOnly(SearchFilters $filters, ?int $nearMetroM, int $limit): array
     {
         [$where, $bindings] = ListingFilterSql::build($filters);
+        [$boost, $boostBindings] = self::metroBoost($nearMetroM, 'listings.metro_distance_m');
+
+        $order = $boostBindings === [] ? 'id DESC' : "{$boost} DESC, listings.metro_distance_m ASC NULLS LAST, id DESC";
 
         return $this->hydrate($this->ids(
-            "SELECT id FROM listings WHERE {$where} ORDER BY id DESC LIMIT ?",
-            [...$bindings, $limit],
+            "SELECT id FROM listings WHERE {$where} ORDER BY {$order} LIMIT ?",
+            [...$bindings, ...$boostBindings, $limit],
         ));
     }
 

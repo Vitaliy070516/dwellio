@@ -2,7 +2,7 @@
 SAIL := ./vendor/bin/sail
 
 .DEFAULT_GOAL := help
-.PHONY: help up up-ollama up-obs up-workers up-all down test stan pint pint-check artisan shell composer check test-js queue-setup worker worker-generation workers-restart reverb-logs build reindex ai-usage search-eval search-stats openapi openapi-check demo-up demo-url demo-check demo-down tf-fmt tf-validate aws-login aws-whoami tf-bootstrap-plan tf-bootstrap-apply tf-init tf-plan tf-apply tf-destroy prod-build prod-up prod-migrate prod-seed prod-down prod-ps prod-logs prod-stats prod-smoke prod-push prod-backup restore-drill prod-restore backup-list restore-drill-s3 obs-check secrets-test k8s-cluster k8s-secrets k8s-images k8s-deploy k8s-seed k8s-smoke k8s-status k8s-validate k8s-load-up k8s-load-down load-search load-crud load-generation load-hpa k8s-stop k8s-delete
+.PHONY: help up up-ollama up-obs up-workers up-all down test stan pint pint-check artisan shell composer check test-js queue-setup worker worker-generation workers-restart reverb-logs build reindex ai-usage search-eval search-bench search-stats openapi openapi-check demo-up demo-url demo-check demo-down tf-fmt tf-validate aws-login aws-whoami tf-bootstrap-plan tf-bootstrap-apply tf-init tf-plan tf-apply tf-destroy prod-build prod-up prod-migrate prod-seed prod-down prod-ps prod-logs prod-stats prod-smoke prod-push prod-backup restore-drill prod-restore backup-list restore-drill-s3 obs-check secrets-test k8s-cluster k8s-secrets k8s-images k8s-deploy k8s-seed k8s-smoke k8s-status k8s-validate k8s-load-up k8s-load-down load-search load-crud load-generation load-hpa k8s-stop k8s-delete
 
 help: ## Список команд
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-12s\033[0m %s\n",$$1,$$2}'
@@ -65,6 +65,9 @@ ai-usage: ## Денне споживання токенів проти бюдж�
 
 search-eval: ## Якість пошуку на golden set; make search-eval c="--rrf-k=10,30,60 --candidates=20,50,100 --details"
 	$(SAIL) artisan search:eval $(c)
+
+search-bench: ## SQL-гілки пошуку на ~30k рядків в одноразовій базі: було/стало, EXPLAIN ANALYZE [MULT=100] [KEEP=1]
+	MULT=$(or $(MULT),100) KEEP=$(KEEP) scripts/search-bench.sh
 
 search-stats: ## Hit rate кешів пошуку за сьогодні (розбір запиту LLM і ембединг)
 	$(SAIL) artisan search:cache-stats
@@ -348,7 +351,9 @@ k8s-load-down: ## Повернути overlays/local (ліміти й DEMO_MODE),
 	@# Глобальна денна стеля генерацій (ключ md5(ім'я лімітера . ключ)) рахувала всі 202 від k6: після
 	@# повернення демо-ліміту (50/добу) генерація була б закрита до кінця доби.
 	$(KUBECTL) exec deploy/web -c php-fpm -- php artisan tinker --execute 'Illuminate\Support\Facades\RateLimiter::clear(md5("ad-generation"."global"));'
-	$(KUBECTL) exec redis-0 -- sh -c "set -f; for p in *search:qvec:* *search:parsed:*; do redis-cli -n 1 --scan --pattern \$$p | xargs -r -n 500 redis-cli -n 1 unlink >/dev/null; done; redis-cli info memory | grep ^used_memory_human"
+	@# Кеш пошуку живе в окремому redis-cache (День 24): він одноразовий, тож просто FLUSHDB.
+	$(KUBECTL) exec deploy/redis-cache -- sh -c "redis-cli -n 2 flushdb >/dev/null; redis-cli info | grep -E '^(used_memory_human|evicted_keys):'"
+	$(KUBECTL) exec redis-0 -- sh -c "redis-cli info memory | grep ^used_memory_human"
 
 load-search: ## k6: пошук, MODE=cached|uncached|mixed [STAGES=...]
 	scripts/loadtest.sh search $(load_env)

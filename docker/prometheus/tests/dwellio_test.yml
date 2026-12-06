@@ -36,6 +36,26 @@ tests:
         alertname: DwellioAiDailySpendHigh
         exp_alerts: []
 
+  # Запобіжник: короткий half-open між паузами не скидає алерт; закрився хоч раз за 5 хв — алерту немає.
+  - interval: 30s
+    input_series:
+      # embedding: closed до 30 с, далі open / half-open; parsing: один closed на 3 хв 30 с.
+      - series: 'dwellio_ai_circuit_state{target="query_embedding", state="closed", job="app"}'
+        values: '1 1 0x14'
+      - series: 'dwellio_ai_circuit_state{target="query_parsing", state="closed", job="app"}'
+        values: '1 1 0x5 1 0x8'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: DwellioAiCircuitOpen
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: DwellioAiCircuitOpen
+        exp_alerts:
+          - exp_labels: { severity: warning, target: query_embedding }
+            exp_annotations:
+              summary: 'AI circuit breaker for query_embedding has not closed for 5 minutes'
+              description: 'Search runs degraded (no LLM filters or no vector branch). Check the provider status, keys and AI_*_TIMEOUT.'
+
   # DLQ: одне повідомлення протягом хвилини → алерт; основна черга з повідомленнями — не DLQ.
   - interval: 30s
     input_series:

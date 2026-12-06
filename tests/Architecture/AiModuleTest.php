@@ -11,14 +11,20 @@ arch('AI embedding services implement the embedding contract')
         'App\Modules\AI\Services\FakeEmbeddingClient',
         'App\Modules\AI\Services\LaravelAiEmbeddingClient',
         'App\Modules\AI\Services\BudgetedEmbeddingClient',
+        'App\Modules\AI\Services\ResilientEmbeddingClient',
     ])
     ->toImplement('App\Modules\AI\Contracts\EmbeddingClient');
+
+arch('Search embeds queries only through the hot-path client (short timeout, circuit breaker, bulkhead)')
+    ->expect('App\Modules\Search')
+    ->not->toUse('App\Modules\AI\Contracts\EmbeddingClient');
 
 arch('AI structured-output services implement the structured-output contract')
     ->expect([
         'App\Modules\AI\Services\FakeStructuredOutputClient',
         'App\Modules\AI\Services\LaravelAiStructuredOutputClient',
         'App\Modules\AI\Services\BudgetedStructuredOutputClient',
+        'App\Modules\AI\Services\ResilientStructuredOutputClient',
     ])
     ->toImplement('App\Modules\AI\Contracts\StructuredOutputClient');
 

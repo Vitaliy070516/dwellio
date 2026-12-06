@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Modules\AI\Contracts\EmbeddingClient;
+use App\Modules\AI\Contracts\QueryEmbeddingClient;
 use App\Modules\AI\Contracts\StructuredOutputClient;
 use App\Modules\AI\Contracts\TextStreamClient;
 use App\Modules\AI\Services\BudgetedEmbeddingClient;
@@ -12,6 +13,9 @@ use App\Modules\AI\Services\FakeEmbeddingClient;
 use App\Modules\AI\Services\FakeStructuredOutputClient;
 use App\Modules\AI\Services\FakeTextStreamClient;
 use App\Modules\AI\Services\LaravelAiEmbeddingClient;
+use App\Modules\AI\Services\ResilientEmbeddingClient;
+use App\Modules\AI\Services\ResilientStructuredOutputClient;
+use Laravel\Ai\Embeddings;
 
 it('wraps the fake client in the budget decorator and keeps one shared instance', function (): void {
     $client = app(EmbeddingClient::class);
@@ -23,12 +27,35 @@ it('wraps the fake client in the budget decorator and keeps one shared instance'
 
 it('puts every AI contract behind the token budget, so no call can bypass accounting', function (): void {
     $llm = app(StructuredOutputClient::class);
+    $query = app(QueryEmbeddingClient::class);
     $stream = app(TextStreamClient::class);
 
-    expect($llm)->toBeInstanceOf(BudgetedStructuredOutputClient::class)
-        ->and($llm->inner)->toBeInstanceOf(FakeStructuredOutputClient::class)
+    // Гарячий шлях пошуку: HotPathGuard → бюджет → Fake (той самий singleton, що в тестах налаштовується).
+    expect($llm)->toBeInstanceOf(ResilientStructuredOutputClient::class)
+        ->and($llm->inner)->toBeInstanceOf(BudgetedStructuredOutputClient::class)
+        ->and($llm->inner->inner)->toBeInstanceOf(FakeStructuredOutputClient::class)
+        ->and($query)->toBeInstanceOf(ResilientEmbeddingClient::class)
+        ->and($query->inner)->toBeInstanceOf(BudgetedEmbeddingClient::class)
+        ->and($query->inner->inner)->toBe(app(FakeEmbeddingClient::class))
         ->and($stream)->toBeInstanceOf(BudgetedTextStreamClient::class)
         ->and($stream->inner)->toBeInstanceOf(FakeTextStreamClient::class);
+});
+
+it('gives the search query embedding its own short timeout, not the indexing one', function (): void {
+    config([
+        'dwellio.ai.embeddings.driver' => 'laravel-ai',
+        'dwellio.ai.embeddings.timeout' => 30,
+        'dwellio.ai.hot_path.query_embedding_timeout' => 3,
+    ]);
+    app()->forgetInstance(QueryEmbeddingClient::class);
+    app()->forgetInstance(EmbeddingClient::class);
+    Embeddings::fake();
+
+    app(QueryEmbeddingClient::class)->embed('тихо біля метро');
+    app(EmbeddingClient::class)->embed('опис квартири');
+
+    Embeddings::assertGenerated(fn ($prompt): bool => $prompt->timeout === 3);
+    Embeddings::assertGenerated(fn ($prompt): bool => $prompt->timeout === 30);
 });
 
 it('switches to the real adapter through config', function (): void {

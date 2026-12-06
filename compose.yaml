@@ -17,6 +17,9 @@ x-app-env: &app-env
     DEMO_MODE: '${DEMO_MODE:-false}'
     APP_CONFIG_CACHE: '${APP_CONFIG_CACHE:-bootstrap/cache/config.php}'
     TRUSTED_PROXIES: *demo-proxy-ip
+    # Кеш пошуку — окремий Redis з allkeys-lru (День 24). SEARCH_CACHE_STORE= (порожньо) → кеш за замовчуванням.
+    SEARCH_CACHE_STORE: '${SEARCH_CACHE_STORE:-search}'
+    REDIS_SEARCH_CACHE_HOST: redis-cache
 
 services:
     laravel.test:
@@ -116,6 +119,8 @@ services:
 
     pgsql:
         image: 'pgvector/pgvector:pg18'
+        # Як у compose.prod.yaml: SSD → random_page_cost 1.1, інакше планувальник ігнорує GIN trigram (День 24).
+        command: ['postgres', '-c', 'random_page_cost=1.1']
         ports:
             - '${FORWARD_DB_PORT:-5432}:5432'
         environment:
@@ -144,6 +149,18 @@ services:
             test: ['CMD', 'redis-cli', 'ping']
             retries: 3
             timeout: 5s
+    # Кеш пошуку (День 24): без персистентності, allkeys-lru — переповнення витісняє старі запити,
+    # а не ламає rate limit і бюджет у `redis` (там noeviction). Недоступний → пошук без кешу (fail-open).
+    redis-cache:
+        image: 'redis:alpine'
+        command: ['redis-server', '--maxmemory', '32mb', '--maxmemory-policy', 'allkeys-lru', '--save', '', '--appendonly', 'no']
+        networks:
+            - sail
+        healthcheck:
+            test: ['CMD', 'redis-cli', 'ping']
+            retries: 3
+            timeout: 5s
+        mem_limit: 64m
     rabbitmq:
         image: 'rabbitmq:4-management-alpine'
         hostname: rabbitmq

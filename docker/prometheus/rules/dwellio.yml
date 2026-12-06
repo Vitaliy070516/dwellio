@@ -29,6 +29,17 @@ groups:
         annotations:
           summary: 'AI spend this month is {{ $value | humanizePercentage }} of the monthly cap'
 
+      # Запобіжник гарячого шляху пошуку (День 24) не закривався 5 хв: провайдер AI лежить (або відповідає
+      # довше за таймаут), і весь цей час пошук деградований до FTS + trigram. Не `state="open" for 5m`:
+      # між паузами є короткі half-open, і такий алерт скидався б. «Жодного scrape у closed за 5 хв» — стійко.
+      - alert: DwellioAiCircuitOpen
+        expr: max by (target) (max_over_time(dwellio_ai_circuit_state{state="closed"}[5m])) == 0
+        labels:
+          severity: warning
+        annotations:
+          summary: 'AI circuit breaker for {{ $labels.target }} has not closed for 5 minutes'
+          description: 'Search runs degraded (no LLM filters or no vector branch). Check the provider status, keys and AI_*_TIMEOUT.'
+
   - name: dwellio-queues
     rules:
       # Повідомлення в DLQ = Job вичерпала ретраї (або впала невідновно). Сама вона звідти не піде:
@@ -114,7 +125,8 @@ groups:
         annotations:
           summary: '{{ $value | humanizePercentage }} of requests end with 5xx'
 
-      # noeviction: досягли maxmemory → Redis відмовляє в записі → лічильники бюджету, rate limit і кеш падають.
+      # noeviction: досягли maxmemory → Redis відмовляє в записі → лічильники бюджету й rate limit падають.
+      # Експортер дивиться лише на Redis «стану»: redis-cache (allkeys-lru) на 100% — норма, він просто витісняє.
       - alert: DwellioRedisMemoryHigh
         expr: redis_memory_used_bytes / (redis_memory_max_bytes > 0) > 0.8
         for: 5m

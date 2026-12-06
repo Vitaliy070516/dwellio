@@ -35,6 +35,10 @@ final class SearchResultResource extends JsonResource
                 // Фактично застосовані фільтри: явні з query + розібрані LLM із тексту.
                 /** @var array{price_min: int|null, price_max: int|null, rooms: list<int>, districts: list<District>, pets_allowed: bool|null, furnished: bool|null, max_metro_distance_m: int|null} */
                 'filters' => $this->query->filters->toArray(),
+                // М'які вподобання з тексту: впливають на порядок, а не на склад видачі (День 24).
+                'preferences' => [
+                    'near_metro_m' => $this->query->nearMetroM,
+                ],
                 'semantic_query' => $this->query->semanticText,
                 // Чому AI-крок не відпрацював (null = відпрацював або не був потрібен). Окремо від `mode`:
                 // `text_only` через бюджет і через падіння провайдера клієнт показує по-різному.

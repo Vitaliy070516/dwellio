@@ -6,11 +6,16 @@ namespace App\Modules\AI;
 
 use App\Modules\AI\Contracts\AiPricing;
 use App\Modules\AI\Contracts\EmbeddingClient;
+use App\Modules\AI\Contracts\QueryEmbeddingClient;
 use App\Modules\AI\Contracts\StructuredOutputClient;
 use App\Modules\AI\Contracts\TextStreamClient;
 use App\Modules\AI\Contracts\TokenBudget;
 use App\Modules\AI\Enums\AiPurpose;
+use App\Modules\AI\Metrics\AiHotPathMetrics;
 use App\Modules\AI\Metrics\AiUsageMetrics;
+use App\Modules\AI\Resilience\Bulkhead;
+use App\Modules\AI\Resilience\CircuitBreaker;
+use App\Modules\AI\Resilience\HotPathGuard;
 use App\Modules\AI\Services\BudgetedEmbeddingClient;
 use App\Modules\AI\Services\BudgetedStructuredOutputClient;
 use App\Modules\AI\Services\BudgetedTextStreamClient;
@@ -22,7 +27,11 @@ use App\Modules\AI\Services\LaravelAiEmbeddingClient;
 use App\Modules\AI\Services\LaravelAiStructuredOutputClient;
 use App\Modules\AI\Services\LaravelAiTextStreamClient;
 use App\Modules\AI\Services\PriceCatalog;
+use App\Modules\AI\Services\ResilientEmbeddingClient;
+use App\Modules\AI\Services\ResilientStructuredOutputClient;
 use App\Shared\Observability\MetricsCollector;
+use Illuminate\Contracts\Cache\LockProvider;
+use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -38,13 +47,11 @@ final class AIServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
-        $this->app->tag([AiUsageMetrics::class], MetricsCollector::TAG);
+        $this->app->tag([AiUsageMetrics::class, AiHotPathMetrics::class], MetricsCollector::TAG);
 
         // Ціни читаються з того самого singleton-а, що й бюджет: одне джерело правди про «платно / безкоштовно».
         $this->app->singleton(AiPricing::class, fn (): AiPricing => $this->app->make(TokenBudget::class));
         $this->app->singleton(TokenBudget::class, static function (): TokenBudget {
-            $store = config('dwellio.ai.budget.store');
-
             $limits = [];
             foreach (AiPurpose::cases() as $purpose) {
                 $limits[$purpose->value] = config()->integer("dwellio.ai.budget.daily_tokens.{$purpose->value}");
@@ -71,7 +78,7 @@ final class AIServiceProvider extends ServiceProvider
             }
 
             return new CacheTokenBudget(
-                cache: Cache::store(is_string($store) && $store !== '' ? $store : null),
+                cache: self::stateStore(),
                 dailyLimits: $limits,
                 prices: $prices,
                 dailySpendCapMicroUsd: self::microUsd(config('dwellio.ai.budget.daily_usd')),
@@ -108,6 +115,55 @@ final class AIServiceProvider extends ServiceProvider
             return new BudgetedEmbeddingClient($inner, $this->app->make(TokenBudget::class));
         });
 
+        /*
+         * Гарячий шлях пошуку (День 24): запобіжник і лічильники — у Redis «стану» (поряд із бюджетом, noeviction),
+         * слоти bulkhead — замки з ім'ям інстансу (hostname = ім'я пода / id контейнера).
+         */
+        $this->app->singleton(HotPathGuard::class, static function (): HotPathGuard {
+            $state = self::stateStore();
+            $store = $state->getStore();
+            if (! $store instanceof LockProvider) {
+                throw new InvalidArgumentException('AI state cache store must support locks (redis, array, database).');
+            }
+
+            return new HotPathGuard(
+                new CircuitBreaker(
+                    $state,
+                    failureThreshold: max(1, config()->integer('dwellio.ai.hot_path.circuit_breaker.failure_threshold')),
+                    windowSeconds: max(1, config()->integer('dwellio.ai.hot_path.circuit_breaker.window_seconds')),
+                    openSeconds: max(1, config()->integer('dwellio.ai.hot_path.circuit_breaker.open_seconds')),
+                ),
+                new Bulkhead($store, (string) gethostname(), max(0, config()->integer('dwellio.ai.hot_path.bulkhead.max_concurrent'))),
+                $state,
+            );
+        });
+
+        // Ембединг запиту: той самий драйвер і модель, що й в індексації (вектори мають бути порівнянні),
+        // але інший таймаут і HotPathGuard зверху. Fake — той самий singleton, що й в EmbeddingClient.
+        $this->app->singleton(QueryEmbeddingClient::class, function (): QueryEmbeddingClient {
+            $driver = config()->string('dwellio.ai.embeddings.driver');
+            $timeout = max(1, config()->integer('dwellio.ai.hot_path.query_embedding_timeout'));
+
+            $inner = match ($driver) {
+                'fake' => $this->app->make(FakeEmbeddingClient::class),
+                'laravel-ai' => new LaravelAiEmbeddingClient(
+                    provider: config()->string('dwellio.ai.embeddings.provider'),
+                    model: config()->string('dwellio.ai.embeddings.model'),
+                    dimensions: config()->integer('dwellio.ai.embeddings.dimensions'),
+                    timeout: $timeout,
+                ),
+                default => throw new InvalidArgumentException(
+                    sprintf('Unknown AI embedding driver "%s". Use "laravel-ai" or "fake".', $driver),
+                ),
+            };
+
+            return new ResilientEmbeddingClient(
+                new BudgetedEmbeddingClient($inner, $this->app->make(TokenBudget::class)),
+                $this->app->make(HotPathGuard::class),
+                $timeout,
+            );
+        });
+
         $this->app->singleton(StructuredOutputClient::class, function (): StructuredOutputClient {
             $driver = config()->string('dwellio.ai.llm.driver');
 
@@ -125,7 +181,12 @@ final class AIServiceProvider extends ServiceProvider
                 ),
             };
 
-            return new BudgetedStructuredOutputClient($inner, $this->app->make(TokenBudget::class));
+            // Єдиний споживач — розбір пошукового запиту (гарячий шлях), тож HotPathGuard — на весь контракт.
+            return new ResilientStructuredOutputClient(
+                new BudgetedStructuredOutputClient($inner, $this->app->make(TokenBudget::class)),
+                $this->app->make(HotPathGuard::class),
+                max(1, config()->integer('dwellio.ai.llm.timeout')),
+            );
         });
 
         $this->app->singleton(TextStreamClient::class, function (): TextStreamClient {
@@ -146,6 +207,17 @@ final class AIServiceProvider extends ServiceProvider
 
             return new BudgetedTextStreamClient($inner, $this->app->make(TokenBudget::class));
         });
+    }
+
+    /**
+     * Redis «стану» (noeviction): бюджет, запобіжники, слоти bulkhead. null = сховище за замовчуванням
+     * (CACHE_STORE=redis); у тестах — array.
+     */
+    private static function stateStore(): Repository
+    {
+        $store = config('dwellio.ai.budget.store');
+
+        return Cache::store(is_string($store) && $store !== '' ? $store : null);
     }
 
     /** Секція config/dwellio.php → ai, де задано driver / provider / model цілі. */

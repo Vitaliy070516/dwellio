@@ -52,6 +52,14 @@ class Listing extends Model
     use HasFactory, SoftDeletes;
 
     /**
+     * search_tsv — згенерована колонка FTS (День 24): її пише Postgres, а не застосунок,
+     * і в JSON / toArray() їй робити нічого.
+     *
+     * @var list<string>
+     */
+    protected $hidden = ['search_tsv'];
+
+    /**
      * @return array<string, string>
      */
     protected function casts(): array

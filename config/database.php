@@ -181,6 +181,23 @@ return [
             'backoff_cap' => env('REDIS_BACKOFF_CAP', 1000),
         ],
 
+        /*
+         * Кеш пошуку (День 24): окремий екземпляр з allkeys-lru — кардинальність ключів задає користувач.
+         * Без REDIS_SEARCH_CACHE_HOST — той самий Redis, що й решта (проста локалка).
+         * Короткі таймаути й без повторів: кеш — оптимізація, і QueryCache на будь-яку помилку відповідає
+         * «промах». Краще швидко промахнутись, ніж тримати php-fpm-воркер на ретраях до мертвого кешу.
+         */
+        'search_cache' => [
+            'host' => env('REDIS_SEARCH_CACHE_HOST', env('REDIS_HOST', '127.0.0.1')),
+            'username' => env('REDIS_USERNAME'),
+            'password' => env('REDIS_SEARCH_CACHE_PASSWORD', env('REDIS_PASSWORD')),
+            'port' => env('REDIS_SEARCH_CACHE_PORT', env('REDIS_PORT', '6379')),
+            'database' => env('REDIS_SEARCH_CACHE_DB', '2'),
+            'timeout' => 0.5,
+            'read_timeout' => 0.5,
+            'max_retries' => 0,
+        ],
+
     ],
 
 ];

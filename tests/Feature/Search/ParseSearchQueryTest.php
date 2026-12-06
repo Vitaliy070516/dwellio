@@ -36,8 +36,20 @@ it('maps a valid LLM response to filters and a semantic remainder', function ():
         ->and($parsed->filters->districts)->toBe([District::Podilskyi])
         ->and($parsed->filters->petsAllowed)->toBeTrue()
         ->and($parsed->filters->furnished)->toBeNull()
-        ->and($parsed->filters->maxMetroDistanceM)->toBe(500)
+        // «Біля метро» — м'який буст ранжування, а не фільтр (День 24).
+        ->and($parsed->filters->maxMetroDistanceM)->toBeNull()
+        ->and($parsed->nearMetroM)->toBe(500)
         ->and($parsed->semanticText)->toBe('тиха квартира');
+});
+
+it('keeps a query that only says "near the metro" as a ranking preference, not as free text', function (): void {
+    fakeLlm()->respondWith(['max_metro_distance_m' => 500, 'semantic_query' => '']);
+
+    $parsed = parse('біля метро');
+
+    expect($parsed->nearMetroM)->toBe(500)
+        ->and($parsed->filters->isEmpty())->toBeTrue()
+        ->and($parsed->semanticText)->toBe('');
 });
 
 it('falls back to plain text when the provider is down', function (): void {

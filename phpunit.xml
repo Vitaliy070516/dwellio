@@ -32,6 +32,10 @@
         <server name="APP_ENV" value="testing" force="true"/>
         <server name="DEMO_MODE" value="false" force="true"/>
         <server name="APP_CONFIG_CACHE" value="bootstrap/cache/config.testing-never-cached.php" force="true"/>
+        <!-- Кеш пошуку в окремому Redis (compose передає SEARCH_CACHE_STORE=search): у тестах — сховище за
+             замовчуванням (array), інакше тести писали б у живий redis-cache. -->
+        <env name="SEARCH_CACHE_STORE" value="" force="true"/>
+        <server name="SEARCH_CACHE_STORE" value="" force="true"/>
         <env name="LOG_CHANNEL" value="null"/>
         <env name="APP_MAINTENANCE_DRIVER" value="file"/>
         <env name="BCRYPT_ROUNDS" value="4"/>

@@ -39,6 +39,31 @@ return [
          */
         'fake_latency_ms' => (int) env('AI_FAKE_LATENCY_MS', 0),
 
+        /*
+        | Гарячий шлях пошуку (День 24): AI-виклики, на які чекає php-fpm-воркер із живим користувачем.
+        | Індексація у воркерах черги сюди НЕ входить: там довгий таймаут і retry з backoff (ADR-002).
+        |
+        | query_embedding_timeout: ембединг короткого запиту — це 50–300 мс; 30 с індексації тут = зайнятий
+        |   воркер на пів хвилини. Довше 3 с — дешевше деградувати до FTS + trigram.
+        | circuit_breaker: після N збоїв поспіль за вікно провайдера не викликаємо open_seconds секунд
+        |   (миттєва деградація), потім один пробний виклик (half-open) вирішує — закрити чи відкрити знову.
+        |   Стан у Redis «стану» — спільний для всіх подів, як і бюджет.
+        | bulkhead: скільки php-fpm-воркерів ОДНОГО інстансу (под / контейнер) можуть водночас чекати на AI.
+        |   Решта отримує деградовану відповідь одразу, а не стає в чергу. 0 = без обмеження.
+        |   max_children=4 (k8s, ADR-006) → 2: половина воркерів завжди вільна для CRUD і кешованих запитів.
+        */
+        'hot_path' => [
+            'query_embedding_timeout' => (int) env('AI_QUERY_EMBEDDING_TIMEOUT', 3),
+            'circuit_breaker' => [
+                'failure_threshold' => (int) env('AI_CIRCUIT_FAILURES', 5),
+                'window_seconds' => (int) env('AI_CIRCUIT_WINDOW', 30),
+                'open_seconds' => (int) env('AI_CIRCUIT_OPEN_SECONDS', 30),
+            ],
+            'bulkhead' => [
+                'max_concurrent' => (int) env('AI_HOT_PATH_MAX_CONCURRENT', 2),
+            ],
+        ],
+
         // Чат-модель для Structured Output (парсинг пошукового запиту у фільтри).
         // Локально: Ollama з моделлю, що вміє JSON-схеми; у проді: Claude Haiku.
         'llm' => [
@@ -165,7 +190,23 @@ return [
         // Стала RRF: 60 — канонічне значення з оригінальної статті.
         'rrf_k' => 60,
         'per_page' => 20,
-        'query_embedding_ttl' => 86400,
+        /*
+        | Кеш розбору й вектора запиту (День 24). Кардинальність ключів задає КОРИСТУВАЧ (кожен унікальний
+        | текст — новий ключ), тож кеш живе в окремому Redis з allkeys-lru (сховище `search` у config/cache.php):
+        | переповнення = частіше промахуємось, а не OOM лічильників бюджету й rate limit у Redis «стану».
+        | null = сховище за замовчуванням (тести, проста локалка).
+        */
+        'cache_store' => env('SEARCH_CACHE_STORE'),
+        // Вектор зберігається як упаковані float32 (4 КБ замість 33 КБ серіалізованого масиву).
+        'query_embedding_ttl' => (int) env('SEARCH_QUERY_EMBEDDING_TTL', 21600),
+        // Поріг trigram-гілки: `? <% doc` ⇔ word_similarity >= поріг (SET LOCAL у транзакції пошуку).
+        'trigram_threshold' => 0.3,
+        /*
+        | «Біля метро» з тексту запиту — м'який буст, а не WHERE (known issue Дня 9). Бонус до RRF-скору:
+        | weight / (rrf_k + 1) × близькість; близькість = 1 до бажаної відстані, далі лінійно спадає до 0
+        | на подвійній. weight = 1 — як перше місце в одній гілці. Явний фільтр API max_metro_distance_m лишається жорстким.
+        */
+        'metro_boost_weight' => 1.0,
         // Денні лічильники hit/miss кешів розбору й ембедингу запиту (`make search-stats`).
         'cache_stats' => true,
         // Еталонні запити для `search:eval` (Recall@10, MRR): підбір rrf_k і candidates цифрами.

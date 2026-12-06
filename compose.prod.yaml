@@ -41,6 +41,9 @@ x-app: &app
         RABBITMQ_PORT: '5672'
         QUEUE_CONNECTION: rabbitmq
         CACHE_STORE: redis
+        # Кеш пошуку — окремий Redis з allkeys-lru (День 24, k6: унікальні запити забивали noeviction-Redis).
+        SEARCH_CACHE_STORE: search
+        REDIS_SEARCH_CACHE_HOST: redis-cache
         BROADCAST_CONNECTION: reverb
         # Сервер → Reverb (публікація подій): напряму в контейнер, без TLS, усередині Docker.
         REVERB_HOST: reverb
@@ -205,6 +208,10 @@ services:
             - work_mem=4MB
             - -c
             - maintenance_work_mem=64MB
+            # SSD (gp3) і робочий набір у кеші: дефолт 4 розрахований на HDD і штовхає планувальник у Seq Scan
+            # там, де є GIN-індекс (День 24: trigram-гілка на 30k рядків — 1.55 с → 0.39 с).
+            - -c
+            - random_page_cost=1.1
         environment:
             POSTGRES_DB: '${DB_DATABASE:-dwellio}'
             POSTGRES_USER: '${DB_USERNAME:-dwellio}'
@@ -256,6 +263,35 @@ services:
         restart: unless-stopped
         logging: *logging
         mem_limit: 128m
+
+    # Кеш пошуку (День 24). Протилежність `redis`: allkeys-lru (переповнення = витіснення старих запитів),
+    # без AOF і тому (втрата при рестарті = лише промахи кешу). Кардинальність ключів задає користувач, тож
+    # тримати його поряд із лічильниками бюджету під noeviction = DoS-вектор (docs/load-testing.md, 6.1).
+    # Той самий пароль, що й у `redis`: один секрет, мережа backend internal.
+    redis-cache:
+        image: 'redis:8-alpine'
+        command:
+            - sh
+            - -c
+            - >-
+                umask 077 && printf 'requirepass %s\n' "$$REDIS_PASSWORD" > /run/redis/redis.conf && chown redis /run/redis/redis.conf &&
+                exec env -u REDIS_PASSWORD docker-entrypoint.sh redis-server /run/redis/redis.conf
+                --maxmemory 48mb --maxmemory-policy allkeys-lru --save '' --appendonly no
+        tmpfs:
+            - '/run/redis:size=64k,mode=0755'
+        environment:
+            REDIS_PASSWORD: '${REDIS_PASSWORD:?REDIS_PASSWORD is required}'
+            REDISCLI_AUTH: '${REDIS_PASSWORD:?REDIS_PASSWORD is required}'
+        networks:
+            - backend
+        healthcheck:
+            test: ['CMD', 'redis-cli', 'ping']
+            interval: 10s
+            timeout: 5s
+            retries: 5
+        restart: unless-stopped
+        logging: *logging
+        mem_limit: 64m
 
     rabbitmq:
         # Без -management: веб-UI на проді не потрібен (≈ 50–80 МБ RAM і ще один порт). Метрики — rabbitmq_prometheus.

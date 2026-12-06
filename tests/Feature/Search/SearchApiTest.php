@@ -23,7 +23,7 @@ it('returns listings with search meta', function (): void {
         ->assertJsonPath('data.0.match.ranks.vector', fn (mixed $rank): bool => is_int($rank))
         ->assertJsonStructure([
             'data' => [['id', 'title', 'price_uah', 'match' => ['matched_by', 'ranks', 'score']]],
-            'meta' => ['mode', 'filters', 'semantic_query', 'degraded' => ['query_parsing', 'embeddings'], 'count'],
+            'meta' => ['mode', 'filters', 'preferences' => ['near_metro_m'], 'semantic_query', 'degraded' => ['query_parsing', 'embeddings'], 'count'],
         ])
         ->assertJsonPath('meta.degraded', ['query_parsing' => null, 'embeddings' => null]);
 });

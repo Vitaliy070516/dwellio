@@ -86,6 +86,13 @@ return [
             'lock_connection' => env('REDIS_CACHE_LOCK_CONNECTION', 'default'),
         ],
 
+        // Кеш розбору й вектора пошукового запиту (dwellio.search.cache_store=search): Redis з allkeys-lru.
+        'search' => [
+            'driver' => 'redis',
+            'connection' => 'search_cache',
+            'lock_connection' => 'search_cache',
+        ],
+
         'dynamodb' => [
             'driver' => 'dynamodb',
             'key' => env('AWS_ACCESS_KEY_ID'),

@@ -12,12 +12,12 @@ use App\Modules\Search\DTO\ParsedQuery;
 use App\Modules\Search\DTO\SearchFilters;
 use App\Modules\Search\Enums\DegradationReason;
 use App\Modules\Search\Enums\SearchCache;
+use App\Modules\Search\Services\QueryCache;
 use App\Modules\Search\Services\SearchCacheStats;
 use App\Modules\Search\Support\FilterGrounding;
 use App\Modules\Search\Support\QueryNormalizer;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\JsonSchema\Types\Type;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
@@ -44,6 +44,7 @@ final readonly class ParseSearchQuery
     public function __construct(
         private StructuredOutputClient $llm,
         private SearchCacheStats $stats,
+        private QueryCache $cache,
     ) {}
 
     public function handle(string $query): ParsedQuery
@@ -57,9 +58,9 @@ final readonly class ParseSearchQuery
         // FinOps: однакові запити не платять за токени двічі. Кешуємо лише успішний розбір.
         // Ключ — нормалізований текст (регістр, пунктуація, пробіли); у LLM іде оригінал.
         $cacheKey = sprintf('search:parsed:%s:%s', self::PARSER_VERSION, QueryNormalizer::hash($query));
-        $cached = Cache::get($cacheKey);
-        $this->stats->record(SearchCache::ParsedQuery, hit: is_array($cached));
-        if (is_array($cached)) {
+        $cached = $this->cache->parsed($cacheKey);
+        $this->stats->record(SearchCache::ParsedQuery, hit: $cached !== null);
+        if ($cached !== null) {
             return $this->fromValidated($cached, $query);
         }
 
@@ -103,7 +104,7 @@ final readonly class ParseSearchQuery
             Log::info('Dropped LLM search filters not grounded in the query.', ['fields' => $dropped]);
         }
 
-        Cache::put($cacheKey, $valid, self::CACHE_TTL_SECONDS);
+        $this->cache->putParsed($cacheKey, $valid, self::CACHE_TTL_SECONDS);
 
         return $this->fromValidated($valid, $query);
     }
@@ -139,17 +140,20 @@ final readonly class ParseSearchQuery
             districts: $districts,
             petsAllowed: isset($valid['pets_allowed']) ? (bool) $valid['pets_allowed'] : null,
             furnished: isset($valid['furnished']) ? (bool) $valid['furnished'] : null,
-            maxMetroDistanceM: self::intOrNull($valid['max_metro_distance_m'] ?? null),
         );
+
+        // «Біля метро» — вподобання, а не умова (known issue Дня 9: квартира за 550 м від станції — не «0 результатів»).
+        // Тому відстань іде в буст ранжування, а не в WHERE. Явний параметр API max_metro_distance_m лишається фільтром.
+        $nearMetro = self::intOrNull($valid['max_metro_distance_m'] ?? null);
 
         $semantic = is_string($valid['semantic_query'] ?? null) ? trim($valid['semantic_query']) : '';
 
         // Модель нічого не витягла: не губимо запит, шукаємо за ним як є.
-        if ($filters->isEmpty() && $semantic === '') {
+        if ($filters->isEmpty() && $nearMetro === null && $semantic === '') {
             $semantic = $originalQuery;
         }
 
-        return new ParsedQuery($filters, $semantic, parsedByLlm: true);
+        return new ParsedQuery($filters, $semantic, parsedByLlm: true, nearMetroM: $nearMetro);
     }
 
     private function fallback(string $query, DegradationReason $reason): ParsedQuery

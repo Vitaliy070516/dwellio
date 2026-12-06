@@ -11,6 +11,8 @@ use App\Modules\Generation\Enums\AdStatus;
 use App\Modules\Generation\Enums\Platform;
 use App\Modules\Generation\Models\ListingAd;
 use App\Modules\Generation\Prompts\AdPrompt;
+use App\Modules\Listings\Actions\EmbedListing;
+use App\Modules\Listings\Enums\ListingStatus;
 use App\Modules\Listings\Models\Listing;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
@@ -52,6 +54,19 @@ function listingPayload(array $overrides = []): array
         'furnished' => true,
         'status' => 'active',
     ], $overrides);
+}
+
+/**
+ * Активна квартира з ембедингом: видима всім гілкам hybrid search.
+ *
+ * @param  array<string, mixed>  $attributes
+ */
+function indexed(array $attributes = []): Listing
+{
+    $listing = Listing::factory()->create(['status' => ListingStatus::Active, ...$attributes]);
+    app(EmbedListing::class)->handle($listing);
+
+    return $listing;
 }
 
 /*

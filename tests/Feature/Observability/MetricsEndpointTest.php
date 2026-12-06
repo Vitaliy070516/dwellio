@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 use App\Modules\AI\Contracts\TokenBudget;
 use App\Modules\AI\Enums\AiPurpose;
+use App\Modules\AI\Exceptions\EmbeddingFailedException;
+use App\Modules\AI\Resilience\HotPathGuard;
 use App\Modules\Search\Enums\SearchCache;
 use App\Modules\Search\Services\SearchCacheStats;
 use App\Shared\Observability\Metric;
@@ -61,6 +63,26 @@ it('reports search cache hits and misses for today', function (): void {
         ->toContain('dwellio_search_cache_lookups_today{cache="parsed_query",result="hit"} 2')
         ->toContain('dwellio_search_cache_lookups_today{cache="parsed_query",result="miss"} 1')
         ->toContain('dwellio_search_cache_lookups_today{cache="query_embedding",result="hit"} 0');
+});
+
+it('reports circuit breaker state and hot-path rejections of search AI calls', function (): void {
+    config(['dwellio.ai.hot_path.circuit_breaker.failure_threshold' => 1]);
+    app()->forgetInstance(HotPathGuard::class);
+    $reject = static fn (string $m): EmbeddingFailedException => new EmbeddingFailedException($m);
+
+    foreach (range(1, 2) as $_) {
+        try {
+            app(HotPathGuard::class)->call('query_embedding', 3, static fn () => throw new EmbeddingFailedException('down'), $reject);
+        } catch (EmbeddingFailedException) {
+        }
+    }
+
+    expect((string) $this->get('/metrics')->getContent())
+        ->toContain('# TYPE dwellio_ai_hot_path_rejections_total counter')
+        ->toContain('dwellio_ai_circuit_state{target="query_embedding",state="open"} 1')
+        ->toContain('dwellio_ai_circuit_state{target="query_parsing",state="closed"} 1')
+        ->toContain('dwellio_ai_hot_path_rejections_total{target="query_embedding",reason="circuit_open"} 1')
+        ->toContain('dwellio_ai_hot_path_rejections_total{target="query_parsing",reason="bulkhead_full"} 0');
 });
 
 it('keeps serving other metrics when one collector fails', function (): void {
