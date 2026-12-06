@@ -124,35 +124,6 @@ tests:
         alertname: DwellioQueueWorkerAbsent
         exp_alerts: []
 
-  # 5xx: 10% помилок при достатньому трафіку → алерт; scrape-трафік (server="metrics") не рахується.
-  - interval: 1m
-    input_series:
-      - series: 'caddy_http_request_duration_seconds_count{server="srv0", code="200"}'
-        values: '0+54x15'
-      - series: 'caddy_http_request_duration_seconds_count{server="srv0", code="502"}'
-        values: '0+6x15'
-      - series: 'caddy_http_request_duration_seconds_count{server="metrics", code="200"}'
-        values: '0+1000x15'
-    alert_rule_test:
-      - eval_time: 12m
-        alertname: DwellioHighServerErrorRate
-        exp_alerts:
-          - exp_labels: { severity: critical }
-            exp_annotations:
-              summary: '10% of requests end with 5xx'
-
-  # Той самий відсоток, але 2 запити на годину — нижче порогу трафіку, алерту немає.
-  - interval: 1m
-    input_series:
-      - series: 'caddy_http_request_duration_seconds_count{server="srv0", code="200"}'
-        values: '0x15'
-      - series: 'caddy_http_request_duration_seconds_count{server="srv0", code="500"}'
-        values: '0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1'
-    alert_rule_test:
-      - eval_time: 12m
-        alertname: DwellioHighServerErrorRate
-        exp_alerts: []
-
   - interval: 1m
     input_series:
       - series: 'up{job="redis", instance="redis-exporter:9121"}'

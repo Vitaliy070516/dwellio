@@ -12,7 +12,9 @@
 
 Головна ідея дизайну: **AI — ненадійна і платна залежність**. Тому кожен виклик LLM має fallback, ретраї з межею, DLQ і бюджет у Redis — у токенах на кожну ціль і в доларах на весь сервіс. Пошук працює навіть тоді, коли AI повністю лежить.
 
-> Статус: **MVP готовий**, прод-контур написано (дні 15–20): прод-образ, CI з публікацією образів, Terraform для AWS, Prometheus + Loki + Grafana з алертами, бекапи в S3 з перевіреним restore. Живий деплой на EC2 чекає на розблокування AWS-акаунта. Далі — Kubernetes і навантажувальний тест (дні 22–23), стійкість пошуку і фінальний review (дні 24–25), SLO і 100× (день 27). План — [`docs/roadmap.md`](docs/roadmap.md), архітектура і журнал рішень по днях — [`docs/architecture.md`](docs/architecture.md).
+> Статус (2026-12-06): **усі етапи плану завершено, крім живого прогону на AWS.** MVP, прод-образ і CI/CD, Terraform, observability, бекапи з перевіреним restore, Kubernetes з HPA під k6, стійкість гарячого шляху, фінальний review, SLO як код і розділ «100×». Terraform і CD написано й перевірено офлайн; деплой на EC2 чекає на верифікацію AWS-акаунта ([ADR-007](docs/adr/007-aws-access-projects-model.md)).
+>
+> **Куди дивитися:** [SLO, бюджет помилок, RPO/RTO](docs/sre.md) · [що зламається при 100×](docs/scaling-100x.md) · [навантажувальні тести](docs/load-testing.md) · [демо за 5 хвилин](docs/demo.md) · [шпаргалка до співбесіди](docs/interview-cheatsheet.md) · [план](docs/roadmap.md) і [журнал рішень по днях](docs/architecture.md).
 
 ## Як це виглядає
 
@@ -108,7 +110,7 @@ sequenceDiagram
 
 ## Стек
 
-**Backend:** PHP 8.4, Laravel 13, Laravel AI SDK, Laravel Reverb · **Дані:** PostgreSQL 17 + pgvector, Redis, RabbitMQ · **AI:** Ollama (`bge-m3`, `qwen2.5:3b`) локально за $0, Anthropic Claude + Voyage AI у проді, Fake-и в тестах · **Якість:** Pest (Feature / Unit / Architecture), Vitest + jsdom (фронт), PHPStan `level: max`, Pint · **DevOps:** Docker / Sail, GitHub Actions + GitLab CI, Terraform (AWS), k3d (дні 22–23) · **Observability:** Prometheus, Loki, Grafana (профіль `obs`).
+**Backend:** PHP 8.4, Laravel 13, Laravel AI SDK, Laravel Reverb · **Дані:** PostgreSQL 17 + pgvector, Redis, RabbitMQ · **AI:** Ollama (`bge-m3`, `qwen2.5:3b`) локально за $0, Anthropic Claude + Voyage AI у проді, Fake-и в тестах · **Якість:** Pest (Feature / Unit / Architecture), Vitest + jsdom (фронт), PHPStan `level: max`, Pint · **DevOps:** Docker / Sail, GitHub Actions + GitLab CI, Terraform (AWS), k3d + k6 · **Observability:** Prometheus, Loki, Grafana (профіль `obs`).
 
 ## Швидкий старт
 
@@ -287,7 +289,7 @@ make prod-backup restore-drill
 ```
 
 - **AWS** — з тижня 3, за [ранбуком безпечного старту](docs/runbooks/aws-account-setup.md): вхід через AWS Builder ID з MFA, ланцюжок ролей без IAM-користувачів і access keys: `dwellio-owner` (bootstrap) → `dwellio-terraform-deployer` (щодня, [ADR-007](docs/adr/007-aws-access-projects-model.md)), ліміти в консолях Anthropic / Voyage, `terraform destroy` після демо.
-- **Kubernetes** ([ранбук](docs/runbooks/k8s-local.md), [`k8s/`](k8s)): k3d у WSL2, Kustomize `base` + overlays `local` / `prod`. php-fpm і Caddy — одним подом (одна версія коду під час rolling update), Reverb і воркери — окремими Deployment-ами з HPA, Postgres / Redis / RabbitMQ — StatefulSet-и з PVC за NetworkPolicy, міграції — Job. `scripts/smoke.sh` проходить через Ingress кластера до генерації `completed`. Секрети в prod-overlay — External Secrets з SSM. Навантаження k6 і HPA під ним — день 23.
+- **Kubernetes** ([ранбук](docs/runbooks/k8s-local.md), [`k8s/`](k8s)): k3d у WSL2, Kustomize `base` + overlays `local` / `prod`. php-fpm і Caddy — одним подом (одна версія коду під час rolling update), Reverb і воркери — окремими Deployment-ами з HPA, Postgres / Redis / RabbitMQ — StatefulSet-и з PVC за NetworkPolicy, міграції — Job. `scripts/smoke.sh` проходить через Ingress кластера до генерації `completed`. Секрети в prod-overlay — External Secrets з SSM. Навантаження k6 і HPA під ним — [`docs/load-testing.md`](docs/load-testing.md).
 
 ```bash
 make k8s-cluster k8s-secrets k8s-images k8s-deploy k8s-seed k8s-smoke
@@ -295,14 +297,38 @@ make k8s-cluster k8s-secrets k8s-images k8s-deploy k8s-seed k8s-smoke
 
 ## System Design & SRE
 
-> Повна версія (SLO/SLI, бекапи з перевіреним restore, 100×) — день 27. Поточні тези:
+Повні версії: [SLO і бюджет помилок](docs/sre.md) · [що зламається при 100×](docs/scaling-100x.md) · [навантажувальні тести](docs/load-testing.md).
 
-- **Бекапи: RPO 24 год, RTO ≤ 30 хв** (ціль). Виміряно на локальному прод-стеку: drill 5–7 с, повне відновлення робочої бази — 11.4 с простою, smoke після — OK; решта RTO — людина (знайти причину, вибрати дамп). Інстанс не може ні читати, ні видаляти бекапи (лише `PutObject`). Межі: логічний дамп без PITR, демо-бакет зникає з `terraform destroy`.
-- **Деградація замість відмови:** LLM недоступна → пошук без LLM; немає ембедингів → FTS + trigram; Reverb недоступний → результат через `GET`; кеш пошуку недоступний → пошук без кешу.
-- **Гарячий шлях не чекає на мертвого провайдера (День 24):** ембединг запиту — власний таймаут 3 с (індексація — 30 с); circuit breaker у Redis (5 збоїв за 30 с → 30 с без викликів, потім одна проба half-open); bulkhead — не більше 2 з 4 php-fpm-воркерів пода водночас чекають на AI, решта отримує деградовану відповідь одразу. Наживо з вимкненою Ollama: 6.4 с на запит → 70 мс після відкриття запобіжника. Метрики `dwellio_ai_circuit_state`, `dwellio_ai_hot_path_rejections_total`, алерт `DwellioAiCircuitOpen`.
-- **SLI з логів:** кожна спроба генерації пише один JSON-рядок (`duration_ms`, `time_to_first_token_ms`, `outcome`, токени) — з нього в Loki будуються p95 TTFT і частка невдалих генерацій.
-- **Вузькі місця при 100×:** php-fpm і воркери масштабуються горизонтально (HPA/KEDA за довжиною черги); Reverb — через Redis pub/sub; PostgreSQL — read replica для пошуку, далі окремий vector store; ліміти провайдера LLM — черга як буфер + бюджет токенів.
-- **Відомі обмеження:** exactly-once для генерації немає (падіння воркера після відповіді LLM = повторна оплата); бюджет токенів м'який — паралельні виклики можуть перевищити ліміт на (воркери × `max_tokens`).
+**SLO як код** ([`rules/slo.yml`](docker/prometheus/rules/slo.yml), unit-тести promtool у CI, ряд SLO в Grafana):
+
+| SLI (Caddy, без WebSocket і scrape) | SLO, 30 днів | Бюджет |
+|---|---|---|
+| Відповіді без 5xx | **99.5%** | 3.6 год / міс |
+| Відповіді швидші за 2.5 с | **99%** | 1% запитів |
+
+- **Чому 99.5%, а не 99.9%:** один `t3.small` — одна точка відмови; відновлення з бекапу (до 1 год) з'їдає третину бюджету 99.5% і весь бюджет 99.9%. SLO має відповідати архітектурі: 99.9% — це ALB + Multi-AZ, тобто ×5 до вартості.
+- **Алерти — multi-window, multi-burn-rate** (14.4× за 1 год + 5 хв, 6× за 6 год + 30 хв → page; 1× за 3 дні → ticket) замість порогу «> 5% 5xx»: будять за швидкістю витрати бюджету, гаснуть за ≈ 5 хв після фіксу, мовчать на мізерному трафіку демо.
+- **Чесні межі:** retention Prometheus 72 год (тож найдовше вікно — 3 дні, а не 30), міряємо на сервері (падіння самого EC2 видно лише зовнішньому probe), алерти нікуди не доставляються (немає Alertmanager).
+
+**Бекапи: RPO 24 год, RTO ≤ 30 хв** (виміряно: restore 11.4 с простою + людина; drill у CI на кожен пуш). Наступний крок — PITR через WAL-G у той самий S3 (RPO ≈ 1 хв). Репліка — це HA, а не бекап: вона чесно повторить і `DELETE` без `WHERE`.
+
+**Деградація замість відмови:** LLM недоступна → пошук без LLM; немає ембедингів → FTS + trigram; Reverb недоступний → результат через `GET`; кеш недоступний → пошук без кешу. Гарячий шлях не чекає на мертвого провайдера: таймаут ембедингу 3 с, circuit breaker у Redis, bulkhead 2 з 4 воркерів php-fpm — наживо 6.4 с → 70 мс на запит.
+
+**Виміряна стеля** (k6 у k3d, День 27): **≈ 60–65 RPS змішаного трафіку**, обмежує **PostgreSQL** (≈ 3 ядра, ≈ 75 мс CPU на пошук), а не web — 4 поди по 0.6 ядра, HPA нижче цілі. Под web — 40 RPS (межа `pm.max_children`, не CPU).
+
+**Що зламається при 100×** (500 RPS у піку, 20 000 генерацій і 30 000 квартир):
+
+| # | Що | Чому | Перший крок |
+|---|---|---|---|
+| 1 | **Гроші й rate limits LLM** | ≈ $260 / день на AI проти сотень доларів на місяць за інфраструктуру | Квоти на користувача, пре-парсер без LLM, prompt caching |
+| 2 | **PostgreSQL** | Стеля ≈ 65 RPS; trigram по опису на 30 000 рядків — до 2.9 с | Trigram по словнику слів, PgBouncer, репліки читання |
+| 3 | **php-fpm чекає на AI** | 150 некешованих пошуків/с × 0.8 с = 120 воркерів в очікуванні при CPU 15% | Більше `max_children`, Octane з паралельними викликами, KEDA за насиченістю |
+| 4 | **Воркери генерації** | ≈ 35 одночасних стрімів у пік; HPA за CPU їх не бачить | KEDA за довжиною черги |
+| 5 | **Reverb** | 1 000 з'єднань на процес (виміряно) | `REVERB_SCALING_ENABLED` через Redis pub/sub |
+
+Головний висновок: **HPA за CPU закриває лише останній рядок** — усе вище масштабується архітектурними рішеннями (кеш, I/O, кардинальність, гроші), а не кількістю подів.
+
+**Відомі обмеження:** exactly-once для генерації немає (падіння воркера після відповіді LLM = повторна оплата); бюджет токенів м'який — паралельні виклики можуть перевищити ліміт на (воркери × `max_tokens`).
 
 ## Структура
 
@@ -313,5 +339,5 @@ tests/{Feature,Unit,Architecture}/
 docker/  compose.yaml                          # Sail; profiles: ollama, obs, workers
 terraform/{bootstrap,modules,envs/prod}/
 deploy/systemd/  scripts/                     # таймер бекапу; deploy, backup, restore drill, smoke
-docs/{architecture.md,roadmap.md,adr/,runbooks/}
+docs/{architecture.md,roadmap.md,sre.md,scaling-100x.md,load-testing.md,demo.md,interview-cheatsheet.md,adr/,runbooks/}
 ```

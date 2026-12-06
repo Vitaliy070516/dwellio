@@ -1,0 +1,178 @@
+# SLO як код (День 27). Опис цілей, бюджету помилок і політики — docs/sre.md.
+# Тести: docker/prometheus/tests/slo_test.yml (make obs-check, CI).
+#
+# Два SLO на HTTP-шлях, обидва з метрик Caddy (бачить і 502/504, коли php-fpm не відповів):
+#   доступність — 99.5% запитів без 5xx за 30 днів        → бюджет 0.5%  (≈ 3.6 год повної відмови)
+#   латентність — 99% запитів швидше за 2.5 с за 30 днів  → бюджет 1%
+# Що НЕ рахується: WebSocket (code 101 — з'єднання живе хвилинами, це не «повільний запит») і
+# scrape-трафік Prometheus (server="metrics"). 429 (rate limit) — свідома відповідь, тобто «добре».
+#
+# Алерти — multi-window, multi-burn-rate (Google SRE Workbook, розд. 5): довге вікно доводить, що
+# бюджет справді горить, коротке — що горить ЗАРАЗ (алерт гасне за хвилини після фіксу, а не за годину).
+#   14.4× за 1 год (і 5 хв)  → 2% місячного бюджету за годину     → page
+#    6×  за 6 год (і 30 хв)  → 5% бюджету за 6 год                → page
+#    1×  за 3 дні (і 6 год)  → бюджет витрачається рівно до нуля   → ticket
+# Чесна межа: retention Prometheus — 72 год (ADR-006), тож 30-денне вікно тут не порахувати; найдовше
+# вікно — 3 дні (див. docs/sre.md, «Що не так з вимірюванням»).
+#
+# Мітки рядків: `code` є в _count і в _bucket. `le` беремо лише "2.5": Prometheus 3 нормалізує
+# цілі межі ("1" → "1.0"), а з дробовою межею селектор однаковий в обох форматах.
+groups:
+  # Короткі вікна — кожні 30 с, як scrape.
+  - name: dwellio-slo-sli
+    rules:
+      - record: dwellio:slo_requests:rate5m
+        expr: sum(rate(caddy_http_request_duration_seconds_count{server!="metrics", code!="101"}[5m]))
+      - record: dwellio:slo_requests:rate30m
+        expr: sum(rate(caddy_http_request_duration_seconds_count{server!="metrics", code!="101"}[30m]))
+      - record: dwellio:slo_requests:rate1h
+        expr: sum(rate(caddy_http_request_duration_seconds_count{server!="metrics", code!="101"}[1h]))
+
+      # Частка 5xx. `or vector(0)`: поки не було жодної 5xx, рядів з code=~"5.." немає, sum() порожній —
+      # і без нього ряд SLO зникав би зовсім (дашборд «No data» замість 0%; знайдено наживо).
+      # 0 запитів → 0/0 = NaN → порівняння в алерті хибне (тиша, а не хибний page).
+      - record: dwellio:slo_availability:error_ratio_rate5m
+        expr: |
+          (sum(rate(caddy_http_request_duration_seconds_count{server!="metrics", code=~"5.."}[5m])) or vector(0))
+            / dwellio:slo_requests:rate5m
+      - record: dwellio:slo_availability:error_ratio_rate30m
+        expr: |
+          (sum(rate(caddy_http_request_duration_seconds_count{server!="metrics", code=~"5.."}[30m])) or vector(0))
+            / dwellio:slo_requests:rate30m
+      - record: dwellio:slo_availability:error_ratio_rate1h
+        expr: |
+          (sum(rate(caddy_http_request_duration_seconds_count{server!="metrics", code=~"5.."}[1h])) or vector(0))
+            / dwellio:slo_requests:rate1h
+
+      # Частка повільних = 1 − (швидші за 2.5 с) / усі.
+      - record: dwellio:slo_latency:slow_ratio_rate5m
+        expr: |
+          1 - sum(rate(caddy_http_request_duration_seconds_bucket{server!="metrics", code!="101", le="2.5"}[5m]))
+            / dwellio:slo_requests:rate5m
+      - record: dwellio:slo_latency:slow_ratio_rate30m
+        expr: |
+          1 - sum(rate(caddy_http_request_duration_seconds_bucket{server!="metrics", code!="101", le="2.5"}[30m]))
+            / dwellio:slo_requests:rate30m
+      - record: dwellio:slo_latency:slow_ratio_rate1h
+        expr: |
+          1 - sum(rate(caddy_http_request_duration_seconds_bucket{server!="metrics", code!="101", le="2.5"}[1h]))
+            / dwellio:slo_requests:rate1h
+
+  # Довгі вікна — раз на хвилину: rate за 3 дні кожні 30 с — зайвий CPU на t3.small, а алертам на 6 год
+  # і 3 дні хвилинна затримка нічого не змінює. Не 5 хв: записаний ряд читається з lookback 5 хв, і на
+  # межі інтервалу алерт міг би не побачити жодної точки.
+  - name: dwellio-slo-sli-long
+    interval: 1m
+    rules:
+      - record: dwellio:slo_requests:rate6h
+        expr: sum(rate(caddy_http_request_duration_seconds_count{server!="metrics", code!="101"}[6h]))
+      - record: dwellio:slo_requests:rate3d
+        expr: sum(rate(caddy_http_request_duration_seconds_count{server!="metrics", code!="101"}[3d]))
+
+      - record: dwellio:slo_availability:error_ratio_rate6h
+        expr: |
+          (sum(rate(caddy_http_request_duration_seconds_count{server!="metrics", code=~"5.."}[6h])) or vector(0))
+            / dwellio:slo_requests:rate6h
+      - record: dwellio:slo_availability:error_ratio_rate3d
+        expr: |
+          (sum(rate(caddy_http_request_duration_seconds_count{server!="metrics", code=~"5.."}[3d])) or vector(0))
+            / dwellio:slo_requests:rate3d
+
+      - record: dwellio:slo_latency:slow_ratio_rate6h
+        expr: |
+          1 - sum(rate(caddy_http_request_duration_seconds_bucket{server!="metrics", code!="101", le="2.5"}[6h]))
+            / dwellio:slo_requests:rate6h
+      - record: dwellio:slo_latency:slow_ratio_rate3d
+        expr: |
+          1 - sum(rate(caddy_http_request_duration_seconds_bucket{server!="metrics", code!="101", le="2.5"}[3d]))
+            / dwellio:slo_requests:rate3d
+
+      # Скільки бюджету з'їдено за 3 дні у «частках 30-денного бюджету»: 1.0 = за 3 дні спалили 10%
+      # місячного (темп «рівно до нуля»). Для дашборда; > 1 довго — ticket нижче.
+      - record: dwellio:slo_availability:burn_rate3d
+        expr: dwellio:slo_availability:error_ratio_rate3d / 0.005
+      - record: dwellio:slo_latency:burn_rate3d
+        expr: dwellio:slo_latency:slow_ratio_rate3d / 0.01
+
+  # Алерти. Запобіжник трафіку — ≥ 0.05 RPS (180 запитів/год) у довгому вікні: на демо з парою
+  # запитів на годину одна 502 = 50% помилок, і «page» був би шумом. Ціна — на мізерному трафіку
+  # SLO-алерти мовчать; там допомагають DwellioScrapeTargetDown і зовнішній smoke.
+  - name: dwellio-slo-alerts
+    rules:
+      - alert: DwellioSloAvailabilityFastBurn
+        expr: |
+          dwellio:slo_availability:error_ratio_rate1h > (14.4 * 0.005)
+          and dwellio:slo_availability:error_ratio_rate5m > (14.4 * 0.005)
+          and dwellio:slo_requests:rate1h > 0.05
+        for: 2m
+        labels:
+          severity: critical
+          slo: availability
+        annotations:
+          summary: 'Availability SLO burns 14.4× faster than allowed: {{ $value | humanizePercentage }} of requests end with 5xx'
+          description: 'At this rate the 30-day error budget (0.5%) is gone in ~2 days. 502/504 without Laravel logs = php-fpm is saturated (max_children) or down. See docs/sre.md.'
+
+      - alert: DwellioSloAvailabilitySlowBurn
+        expr: |
+          dwellio:slo_availability:error_ratio_rate6h > (6 * 0.005)
+          and dwellio:slo_availability:error_ratio_rate30m > (6 * 0.005)
+          and dwellio:slo_requests:rate6h > 0.05
+        for: 15m
+        labels:
+          severity: critical
+          slo: availability
+        annotations:
+          summary: 'Availability SLO burns 6× faster than allowed over 6h'
+          description: '5% of the 30-day error budget is spent in 6 hours. See docs/sre.md.'
+
+      - alert: DwellioSloAvailabilityBudgetBurn
+        expr: |
+          dwellio:slo_availability:error_ratio_rate3d > 0.005
+          and dwellio:slo_availability:error_ratio_rate6h > 0.005
+          and dwellio:slo_requests:rate3d > 0.05
+        for: 1h
+        labels:
+          severity: warning
+          slo: availability
+        annotations:
+          summary: 'Availability error budget is being spent faster than it accrues (3-day window)'
+          description: 'Not urgent, but at this pace the month ends with no budget. Error budget policy: docs/sre.md.'
+
+      - alert: DwellioSloLatencyFastBurn
+        expr: |
+          dwellio:slo_latency:slow_ratio_rate1h > (14.4 * 0.01)
+          and dwellio:slo_latency:slow_ratio_rate5m > (14.4 * 0.01)
+          and dwellio:slo_requests:rate1h > 0.05
+        for: 2m
+        labels:
+          severity: critical
+          slo: latency
+        annotations:
+          summary: 'Latency SLO burns 14.4× faster than allowed: {{ $value | humanizePercentage }} of requests are slower than 2.5s'
+          description: 'Usual suspects: php-fpm queue (max_children), PostgreSQL CPU on search, AI provider latency with an open bulkhead. See docs/sre.md.'
+
+      - alert: DwellioSloLatencySlowBurn
+        expr: |
+          dwellio:slo_latency:slow_ratio_rate6h > (6 * 0.01)
+          and dwellio:slo_latency:slow_ratio_rate30m > (6 * 0.01)
+          and dwellio:slo_requests:rate6h > 0.05
+        for: 15m
+        labels:
+          severity: critical
+          slo: latency
+        annotations:
+          summary: 'Latency SLO burns 6× faster than allowed over 6h'
+          description: '5% of the 30-day latency budget is spent in 6 hours. See docs/sre.md.'
+
+      - alert: DwellioSloLatencyBudgetBurn
+        expr: |
+          dwellio:slo_latency:slow_ratio_rate3d > 0.01
+          and dwellio:slo_latency:slow_ratio_rate6h > 0.01
+          and dwellio:slo_requests:rate3d > 0.05
+        for: 1h
+        labels:
+          severity: warning
+          slo: latency
+        annotations:
+          summary: 'Latency error budget is being spent faster than it accrues (3-day window)'
+          description: 'Error budget policy: docs/sre.md.'

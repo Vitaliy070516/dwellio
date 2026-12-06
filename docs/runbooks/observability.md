@@ -47,6 +47,7 @@ aws ssm start-session --profile dwellio-owner --region eu-north-1 --target "$(te
 | Ряд | Звідки | Головне питання |
 |---|---|---|
 | FinOps | `/metrics` (лічильники Redis, ті самі, що блокує `TokenBudget`) | Скільки $ сьогодні від денної стелі? Hit rate кешу пошуку? |
+| SLO (День 27, верхній ряд) | recording rules `dwellio:slo_*` | Burn rate за 3 дні; частки 5xx і повільних (5 хв / 1 год) проти порогу page |
 | HTTP | Caddy | RPS за кодами, p50/p95/p99 (без WebSocket `101`), частка 5xx |
 | Queues | `rabbitmq_prometheus` (`/metrics/detailed`) | Черги, DLQ, чи живі воркери (опитування/с) |
 | SLI from logs | Loki (`| json`) | p95 часу до першого токена, частка невдалих генерацій, частка деградованих пошуків і причини |
@@ -56,7 +57,7 @@ aws ssm start-session --profile dwellio-owner --region eu-north-1 --target "$(te
 
 ## 4. Алерти і що робити
 
-Правила — `docker/prometheus/rules/dwellio.yml`, тести — `docker/prometheus/tests/dwellio_test.yml`. Видно в Grafana (**Alerting → Alert rules**, джерело Prometheus). Доставки поки немає — див. «Known issues» Дня 19 у `docs/architecture.md`.
+Правила — `docker/prometheus/rules/{dwellio,slo}.yml`, тести — `docker/prometheus/tests/{dwellio,slo}_test.yml`. Видно в Grafana (**Alerting → Alert rules**, джерело Prometheus). Доставки поки немає — див. «Known issues» Дня 19 у `docs/architecture.md`.
 
 | Алерт | Що означає | Що робити |
 |---|---|---|
@@ -64,7 +65,9 @@ aws ssm start-session --profile dwellio-owner --region eu-north-1 --target "$(te
 | `DwellioAiMonthlySpendHigh` | > 80% місячної стелі | Те саме + звірити з бюджетами AWS / консолями Anthropic і Voyage |
 | `DwellioDeadLetterQueueNotEmpty` | Job вичерпала ретраї | Причина — у Loki: `{service=~"worker-.+"} | level="ERROR"`. Після фіксу — перекинути повідомлення назад або очистити (див. нижче) |
 | `DwellioQueueWorkerAbsent` | 10 хв ніхто не опитує чергу | `docker compose ps`, логи воркера; `docker compose restart worker-generation` |
-| `DwellioHighServerErrorRate` | > 5% 5xx (≥ 3 запити/хв) 5 хв | Логи `app` і `web`; 502/504 без логів Laravel = php-fpm не відповідає (ліміт `max_children`?) |
+| `DwellioSloAvailabilityFastBurn` / `…SlowBurn` (page) | Бюджет доступності 99.5% горить у 14.4× (1 год + 5 хв) або 6× (6 год + 30 хв). Замінив поріг «> 5% 5xx» (День 27, [`docs/sre.md`](../sre.md)) | Спершу відкат, якщо збіглося з деплоєм (`scripts/rollback.sh`). Далі логи `app` і `web`; 502/504 без логів Laravel = php-fpm не відповідає (ліміт `max_children`?) |
+| `DwellioSloLatencyFastBurn` / `…SlowBurn` (page) | > 14.4% / 6% запитів повільніші за 2.5 с | Черга php-fpm (`max_children`), CPU Postgres на пошуку, затримка AI при відкритому bulkhead — [`load-testing.md`](../load-testing.md), розділ 7 |
+| `DwellioSlo*BudgetBurn` (ticket) | Бюджет витрачається швидше, ніж накопичується (3 дні + 6 год) | Не терміново: розібрати в робочий час, що з'їдає бюджет; політика — [`docs/sre.md`](../sre.md), розділ 2 |
 | `DwellioRedisMemoryHigh` | > 80% `maxmemory` | `redis-cli --bigkeys`; кеш пошуку має TTL — шукати ключі без TTL |
 | `DwellioPostgresConnectionsHigh` | > 80% з 30 з'єднань | Хто тримає: `pg_stat_activity`; зависли воркери? |
 | `DwellioScrapeTargetDown` | Prometheus не бачить ціль | Контейнер живий? Для `app` — ще й php-fpm за Caddy |

@@ -1,0 +1,151 @@
+# Unit-тести SLO (День 27): promtool test rules (make obs-check, CI). Правила — ../rules/slo.yml.
+rule_files:
+  - ../rules/slo.yml
+
+evaluation_interval: 30s
+
+tests:
+  # 2 RPS, 10% 5xx (502 від Caddy рахуються так само, як 500 від Laravel). Бюджет 0.5% горить у 20×:
+  # швидкий алерт — за кілька хвилин, повільний (6 год + 30 хв, for 15m) — пізніше.
+  # Scrape-трафік (server="metrics") і WebSocket (101) у знаменник не входять: інакше 10% стали б 1%.
+  - interval: 30s
+    input_series:
+      - series: 'caddy_http_request_duration_seconds_count{server="srv0", code="200"}'
+        values: '0+54x150'
+      - series: 'caddy_http_request_duration_seconds_count{server="srv0", code="502"}'
+        values: '0+6x150'
+      - series: 'caddy_http_request_duration_seconds_count{server="srv0", code="101"}'
+        values: '0+500x150'
+      - series: 'caddy_http_request_duration_seconds_count{server="metrics", code="200"}'
+        values: '0+1000x150'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: DwellioSloAvailabilityFastBurn
+        exp_alerts:
+          - exp_labels: { severity: critical, slo: availability }
+            exp_annotations:
+              summary: 'Availability SLO burns 14.4× faster than allowed: 10% of requests end with 5xx'
+              description: 'At this rate the 30-day error budget (0.5%) is gone in ~2 days. 502/504 without Laravel logs = php-fpm is saturated (max_children) or down. See docs/sre.md.'
+      - eval_time: 10m
+        alertname: DwellioSloAvailabilitySlowBurn
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: DwellioSloAvailabilitySlowBurn
+        exp_alerts:
+          - exp_labels: { severity: critical, slo: availability }
+            exp_annotations:
+              summary: 'Availability SLO burns 6× faster than allowed over 6h'
+              description: '5% of the 30-day error budget is spent in 6 hours. See docs/sre.md.'
+
+  # Інцидент закінчився: 30 хв по 10% помилок, далі чисто. Довге вікно (1 год) ще «гаряче», але
+  # коротке (5 хв) — уже ні, тож page гасне за хвилини, а не висить годину після фіксу.
+  - interval: 30s
+    input_series:
+      - series: 'caddy_http_request_duration_seconds_count{server="srv0", code="200"}'
+        values: '0+54x60 3240+60x40'
+      - series: 'caddy_http_request_duration_seconds_count{server="srv0", code="500"}'
+        values: '0+6x60 360x40'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: DwellioSloAvailabilityFastBurn
+        exp_alerts:
+          - exp_labels: { severity: critical, slo: availability }
+            exp_annotations:
+              summary: 'Availability SLO burns 14.4× faster than allowed: 10% of requests end with 5xx'
+              description: 'At this rate the 30-day error budget (0.5%) is gone in ~2 days. 502/504 without Laravel logs = php-fpm is saturated (max_children) or down. See docs/sre.md.'
+      - eval_time: 40m
+        alertname: DwellioSloAvailabilityFastBurn
+        exp_alerts: []
+
+  # Мізерний трафік демо: 1 запит на 10 хв, і той 500 (100% помилок). Нижче запобіжника 0.05 RPS — тиша.
+  - interval: 1m
+    input_series:
+      - series: 'caddy_http_request_duration_seconds_count{server="srv0", code="500"}'
+        values: '0x9 1x9 2x9 3x9 4x9 5x9 6x9'
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: DwellioSloAvailabilityFastBurn
+        exp_alerts: []
+
+  # 1% помилок — удвічі більше за бюджет, але далеко до 6×: жодного page, лише ticket через годину.
+  # 5 RPS, а не менше: rate за [3d] ділить на все вікно, тож через 100 хв після старту
+  # dwellio:slo_requests:rate3d = 5 × t / 4320 хв: запобіжник 0.05 RPS пройдено на ≈ 43-й хвилині,
+  # далі for 1h → алерт на ≈ 104-й. Так само поводиться і свіжий Prometheus після деплою.
+  - interval: 1m
+    input_series:
+      - series: 'caddy_http_request_duration_seconds_count{server="srv0", code="200"}'
+        values: '0+297x150'
+      - series: 'caddy_http_request_duration_seconds_count{server="srv0", code="503"}'
+        values: '0+3x150'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: DwellioSloAvailabilityBudgetBurn
+        exp_alerts: []
+      - eval_time: 130m
+        alertname: DwellioSloAvailabilityBudgetBurn
+        exp_alerts:
+          - exp_labels: { severity: warning, slo: availability }
+            exp_annotations:
+              summary: 'Availability error budget is being spent faster than it accrues (3-day window)'
+              description: 'Not urgent, but at this pace the month ends with no budget. Error budget policy: docs/sre.md.'
+      - eval_time: 130m
+        alertname: DwellioSloAvailabilityFastBurn
+        exp_alerts: []
+      - eval_time: 130m
+        alertname: DwellioSloAvailabilitySlowBurn
+        exp_alerts: []
+    promql_expr_test:
+      # 1% помилок = 2× бюджету 0.5%.
+      # round: 0.03 / 3 у float — 0.00999…, тобто 1.9999999999999996.
+      - expr: round(dwellio:slo_availability:burn_rate3d, 0.001)
+        eval_time: 130m
+        exp_samples:
+          - labels: '{}'
+            value: 2
+
+  # Латентність: 2 RPS, 20% повільніші за 2.5 с → бюджет 1% горить у 20×.
+  - interval: 30s
+    input_series:
+      - series: 'caddy_http_request_duration_seconds_count{server="srv0", code="200"}'
+        values: '0+60x60'
+      - series: 'caddy_http_request_duration_seconds_bucket{server="srv0", code="200", le="2.5"}'
+        values: '0+48x60'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: DwellioSloLatencyFastBurn
+        exp_alerts:
+          - exp_labels: { severity: critical, slo: latency }
+            exp_annotations:
+              summary: 'Latency SLO burns 14.4× faster than allowed: 20% of requests are slower than 2.5s'
+              description: 'Usual suspects: php-fpm queue (max_children), PostgreSQL CPU on search, AI provider latency with an open bulkhead. See docs/sre.md.'
+      - eval_time: 10m
+        alertname: DwellioSloAvailabilityFastBurn
+        exp_alerts: []
+
+  # WebSocket-з'єднання (101) живуть хвилинами і всі «повільніші» за 2.5 с — це не порушення SLO.
+  - interval: 30s
+    input_series:
+      - series: 'caddy_http_request_duration_seconds_count{server="srv0", code="200"}'
+        values: '0+60x60'
+      - series: 'caddy_http_request_duration_seconds_bucket{server="srv0", code="200", le="2.5"}'
+        values: '0+60x60'
+      - series: 'caddy_http_request_duration_seconds_count{server="srv0", code="101"}'
+        values: '0+30x60'
+      - series: 'caddy_http_request_duration_seconds_bucket{server="srv0", code="101", le="2.5"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: DwellioSloLatencyFastBurn
+        exp_alerts: []
+    promql_expr_test:
+      - expr: dwellio:slo_latency:slow_ratio_rate5m
+        eval_time: 20m
+        exp_samples:
+          - labels: 'dwellio:slo_latency:slow_ratio_rate5m'
+            value: 0
+      # Жодної 5xx за весь час — ряд доступності є і дорівнює 0, а не зникає (дашборд не «No data»).
+      - expr: dwellio:slo_availability:error_ratio_rate5m
+        eval_time: 20m
+        exp_samples:
+          - labels: 'dwellio:slo_availability:error_ratio_rate5m'
+            value: 0

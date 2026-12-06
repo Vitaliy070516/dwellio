@@ -288,8 +288,8 @@ shell: ## bash у контейнері
 PROMTOOL = docker run --rm -v $(CURDIR)/docker/prometheus:/p:ro -w /p --entrypoint promtool prom/prometheus:v3.16.0
 obs-check: ## promtool: конфіги Prometheus, правила алертів і їхні unit-тести; синтаксис Alloy і Caddy
 	$(PROMTOOL) check config --syntax-only prometheus.yml prometheus.prod.yml
-	$(PROMTOOL) check rules rules/dwellio.yml
-	$(PROMTOOL) test rules tests/dwellio_test.yml
+	$(PROMTOOL) check rules rules/dwellio.yml rules/slo.yml
+	$(PROMTOOL) test rules tests/dwellio_test.yml tests/slo_test.yml
 	docker run --rm -v $(CURDIR)/docker/alloy:/a:ro grafana/alloy:v1.22.0 fmt /a/config.alloy >/dev/null
 	docker run --rm -e APP_DOMAIN=localhost -v $(CURDIR)/docker/caddy/Caddyfile.prod:/etc/caddy/Caddyfile:ro caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile >/dev/null
 	@echo "obs-check: OK"

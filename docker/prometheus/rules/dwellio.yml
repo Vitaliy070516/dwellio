@@ -110,20 +110,7 @@ groups:
 
   - name: dwellio-platform
     rules:
-      # 5xx за даними Caddy (бачить і 502/504, коли php-fpm не відповів). Мінімум 0.05 RPS (3 запити/хв):
-      # на демо з парою запитів на годину одна помилка = 50%, і алерт був би шумом.
-      - alert: DwellioHighServerErrorRate
-        expr: |
-          (
-            sum(rate(caddy_http_request_duration_seconds_count{server!="metrics", code=~"5.."}[5m]))
-              / sum(rate(caddy_http_request_duration_seconds_count{server!="metrics"}[5m]))
-          ) > 0.05
-          and sum(rate(caddy_http_request_duration_seconds_count{server!="metrics"}[5m])) > 0.05
-        for: 5m
-        labels:
-          severity: critical
-        annotations:
-          summary: '{{ $value | humanizePercentage }} of requests end with 5xx'
+      # 5xx-алерт з порогом (було: > 5% за 5 хв) замінено на День 27 burn-rate алертами SLO — rules/slo.yml.
 
       # noeviction: досягли maxmemory → Redis відмовляє в записі → лічильники бюджету й rate limit падають.
       # Експортер дивиться лише на Redis «стану»: redis-cache (allkeys-lru) на 100% — норма, він просто витісняє.

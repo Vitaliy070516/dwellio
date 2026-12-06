@@ -61,8 +61,8 @@ observability:
   script:
     - cd docker/prometheus
     - promtool check config --syntax-only prometheus.yml prometheus.prod.yml
-    - promtool check rules rules/dwellio.yml
-    - promtool test rules tests/dwellio_test.yml
+    - promtool check rules rules/dwellio.yml rules/slo.yml
+    - promtool test rules tests/dwellio_test.yml tests/slo_test.yml
 
 pint:
   stage: lint

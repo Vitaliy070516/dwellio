@@ -11,7 +11,7 @@
 | 3 | 15–21, 26 | AWS (акаунт + чеклист безпеки, Terraform), прод-образ, CI/CD, observability, бекапи в S3. Код готовий (дні 15–21), живий прогін на EC2 — День 26, щойно AWS-акаунт пройде перевірку особи | [~] |
 | 4 | 22–23 | Kubernetes: k3d, Ingress, HPA, Kustomize overlays, навантажувальний тест k6 | [x] |
 | 5 | 24–25 | Стійкість і якість пошуку; `[review]` і `[qa]`: межі модулів, пам'ять Reverb/воркерів, решта known issues | [x] |
-| 6 | 27 | SLO/SLI, розділ «що зламається при 100×», фінальний README, згортання AWS, демо і підготовка до інтерв'ю | [ ] |
+| 6 | 27 | SLO/SLI, розділ «що зламається при 100×», фінальний README, згортання AWS, демо і підготовка до інтерв'ю | [x] *(крім `terraform destroy` — він іде разом із Днем 26)* |
 
 ## Definition of Done по етапах
 
@@ -21,6 +21,7 @@
 4. **Етап 4 (дні 22–23):** `kubectl apply -k overlays/local` піднімає стек у k3d; HPA масштабується під навантаженням (k6); результати в `docs/load-testing.md`.
 5. **Етап 5 (дні 24–25):** список знахідок `[review]`/`[qa]` закритий або занесений у known issues; Architecture tests покривають межі модулів.
 6. **Етап 6 (день 27):** SLO/SLI та 100× у README; `terraform destroy` виконано; 5-хвилинне демо та шпаргалка до співбесіди.
+   *Закрито 2026-12-06:* [`docs/sre.md`](sre.md) (SLO як код: recording rules + burn-rate алерти з unit-тестами), [`docs/scaling-100x.md`](scaling-100x.md), [`docs/demo.md`](demo.md), [`docs/interview-cheatsheet.md`](interview-cheatsheet.md), фінальний README. `terraform destroy` переїхав у День 26: без живого `apply` згортати нічого.
 
 ## Ризики й залежності
 

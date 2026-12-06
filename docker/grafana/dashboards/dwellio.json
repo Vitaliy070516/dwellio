@@ -1,7 +1,7 @@
 {
   "uid": "dwellio-overview",
   "title": "Dwellio — overview",
-  "description": "FinOps, HTTP, queues and log-based SLIs (Day 19). Provisioned from docker/grafana/dashboards/dwellio.json.",
+  "description": "SLO (Day 27), FinOps, HTTP, queues and log-based SLIs (Day 19). Provisioned from docker/grafana/dashboards/dwellio.json.",
   "tags": [
     "dwellio"
   ],
@@ -25,6 +25,217 @@
   "panels": [
     {
       "type": "row",
+      "title": "SLO (Day 27): availability 99.5%, latency 99% < 2.5 s",
+      "id": 23,
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "panels": []
+    },
+    {
+      "type": "stat",
+      "title": "Burn rate, 3-day window",
+      "id": 24,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "1 = error budget spent exactly at the rate it accrues (zero left at the end of 30 days). > 1 for an hour = ticket, 6× / 14.4× on shorter windows = page. Prometheus keeps 72 h, so 3 days is the longest window we can compute (docs/sre.md).",
+      "gridPos": {
+        "h": 7,
+        "w": 6,
+        "x": 0,
+        "y": 1
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "dwellio:slo_availability:burn_rate3d",
+          "legendFormat": "availability",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "dwellio:slo_latency:burn_rate3d",
+          "legendFormat": "latency",
+          "refId": "B"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "x",
+          "decimals": 2,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              },
+              {
+                "color": "red",
+                "value": 6
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "auto"
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Availability: 5xx ratio (5m / 1h) vs fast-burn threshold",
+      "id": 25,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "DwellioSloAvailabilityFastBurn fires when BOTH lines are above 7.2% (14.4 × 0.5% budget) for 2 min.",
+      "gridPos": {
+        "h": 7,
+        "w": 9,
+        "x": 6,
+        "y": 1
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "dwellio:slo_availability:error_ratio_rate5m",
+          "legendFormat": "5m",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "dwellio:slo_availability:error_ratio_rate1h",
+          "legendFormat": "1h",
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "vector(14.4 * 0.005)",
+          "legendFormat": "page threshold",
+          "refId": "C"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Latency: share slower than 2.5 s (5m / 1h) vs fast-burn threshold",
+      "id": 26,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "DwellioSloLatencyFastBurn fires when BOTH lines are above 14.4% (14.4 × 1% budget) for 2 min. WebSocket (101) is excluded.",
+      "gridPos": {
+        "h": 7,
+        "w": 9,
+        "x": 15,
+        "y": 1
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "dwellio:slo_latency:slow_ratio_rate5m",
+          "legendFormat": "5m",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "dwellio:slo_latency:slow_ratio_rate1h",
+          "legendFormat": "1h",
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "vector(14.4 * 0.01)",
+          "legendFormat": "page threshold",
+          "refId": "C"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "row",
       "title": "FinOps: AI spend and cache",
       "id": 1,
       "collapsed": false,
@@ -32,7 +243,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 0
+        "y": 8
       },
       "panels": []
     },
@@ -49,7 +260,7 @@
         "h": 7,
         "w": 5,
         "x": 0,
-        "y": 1
+        "y": 9
       },
       "targets": [
         {
@@ -110,7 +321,7 @@
         "h": 7,
         "w": 5,
         "x": 5,
-        "y": 1
+        "y": 9
       },
       "targets": [
         {
@@ -165,7 +376,7 @@
         "h": 7,
         "w": 7,
         "x": 10,
-        "y": 1
+        "y": 9
       },
       "targets": [
         {
@@ -209,7 +420,7 @@
         "h": 7,
         "w": 7,
         "x": 17,
-        "y": 1
+        "y": 9
       },
       "targets": [
         {
@@ -269,7 +480,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 8
+        "y": 16
       },
       "panels": []
     },
@@ -286,7 +497,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 9
+        "y": 17
       },
       "targets": [
         {
@@ -330,7 +541,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 9
+        "y": 17
       },
       "targets": [
         {
@@ -387,12 +598,12 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Alert DwellioHighServerErrorRate: > 5% for 5 min with at least 3 req/min.",
+      "description": "Raw 5xx share. Paging is done by SLO burn-rate alerts (DwellioSloAvailability*, rules/slo.yml), not by a fixed threshold.",
       "gridPos": {
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 9
+        "y": 17
       },
       "targets": [
         {
@@ -433,7 +644,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 17
+        "y": 25
       },
       "panels": []
     },
@@ -450,7 +661,7 @@
         "h": 8,
         "w": 10,
         "x": 0,
-        "y": 18
+        "y": 26
       },
       "targets": [
         {
@@ -503,7 +714,7 @@
         "h": 8,
         "w": 7,
         "x": 10,
-        "y": 18
+        "y": 26
       },
       "targets": [
         {
@@ -561,7 +772,7 @@
         "h": 8,
         "w": 7,
         "x": 17,
-        "y": 18
+        "y": 26
       },
       "targets": [
         {
@@ -610,7 +821,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 26
+        "y": 34
       },
       "panels": []
     },
@@ -627,7 +838,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 27
+        "y": 35
       },
       "targets": [
         {
@@ -680,7 +891,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 27
+        "y": 35
       },
       "targets": [
         {
@@ -725,7 +936,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 27
+        "y": 35
       },
       "targets": [
         {
@@ -788,7 +999,7 @@
         "h": 9,
         "w": 24,
         "x": 0,
-        "y": 35
+        "y": 43
       },
       "targets": [
         {
@@ -822,7 +1033,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 44
+        "y": 52
       },
       "panels": []
     },
@@ -839,7 +1050,7 @@
         "h": 7,
         "w": 8,
         "x": 0,
-        "y": 45
+        "y": 53
       },
       "targets": [
         {
@@ -892,7 +1103,7 @@
         "h": 7,
         "w": 8,
         "x": 8,
-        "y": 45
+        "y": 53
       },
       "targets": [
         {
@@ -945,7 +1156,7 @@
         "h": 7,
         "w": 8,
         "x": 16,
-        "y": 45
+        "y": 53
       },
       "targets": [
         {
