@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
-# Деплой версії на сервері (День 16 — вручну через SSM Session Manager; День 17 — те саме через SSM Run Command).
+# Деплой версії на сервері (День 16 — вручну через SSM Session Manager; День 21 — з CI через SSM-документ
+# dwellio-deploy, terraform/bootstrap/ci_deploy.tf).
 #   sudo /opt/dwellio/scripts/deploy.sh <git-sha>
+#
+# Секрети (День 21) — з SSM Parameter Store при кожному деплої (scripts/fetch-secrets.sh) у tmpfs
+# /run/dwellio/secrets.env. .env.prod на диску містить лише несекретну конфігурацію (домен, драйвери, ліміти).
 #
 # Порядок важливий:
 #   1) код репозиторію (compose.prod.yaml, конфіги) і образи — однієї версії (тег = git SHA);
@@ -16,6 +20,11 @@ cd "$(dirname "$0")/.."
 
 [ -f .env.prod ] || { echo ".env.prod not found (scripts/init-env-prod.sh <domain>)" >&2; exit 1; }
 
+SECRETS_FILE="${SECRETS_FILE:-/run/dwellio/secrets.env}"
+echo "==> secrets from SSM"
+install -d -m 0700 "$(dirname "$SECRETS_FILE")"
+scripts/fetch-secrets.sh "$SECRETS_FILE"
+
 echo "==> checkout $TAG"
 git fetch --quiet origin
 git checkout --quiet --detach "$TAG"
@@ -24,13 +33,20 @@ export DWELLIO_TAG="$TAG"
 # Тег і в .env.prod: ручні `docker compose ... run app php artisan ...` на сервері беруть ту саму версію.
 sed -i "s|^DWELLIO_TAG=.*|DWELLIO_TAG=$TAG|" .env.prod
 # --profile obs: Prometheus, Loki, Alloy, Grafana (День 19). Без профілю `up --remove-orphans` їх би зупинив.
-compose=(docker compose -p dwellio -f compose.prod.yaml --env-file .env.prod --profile obs)
+# Два env-файли лише для інтерполяції ${…} у compose.prod.yaml: конфігурація + секрети. У контейнери
+# секрети потрапляють адресно (environment: у сервісі), а не всі підряд — Grafana не бачить APP_KEY, PHP не бачить
+# пароля Grafana.
+compose=(docker compose -p dwellio -f compose.prod.yaml --env-file .env.prod --env-file "$SECRETS_FILE" --profile obs)
 
 echo "==> pull images"
 "${compose[@]}" pull --quiet app web
 
 echo "==> data services"
 "${compose[@]}" up -d --wait pgsql redis rabbitmq
+
+echo "==> postgres-exporter role (pg_monitor)"
+EXPORTER_DB_PASSWORD="$(sed -n "s/^EXPORTER_DB_PASSWORD='\(.*\)'$/\1/p" "$SECRETS_FILE")" \
+    scripts/pg-exporter-role.sh "${compose[@]}"
 
 echo "==> migrations + RabbitMQ topology"
 "${compose[@]}" run --rm app php artisan migrate --force

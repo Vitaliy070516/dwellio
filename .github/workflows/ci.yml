@@ -245,3 +245,46 @@ jobs:
           docker push "$IMAGE_PREFIX-app:$TAG"
           docker push "$IMAGE_PREFIX-web:$TAG"
           echo "Published \`$IMAGE_PREFIX-{app,web}:$TAG\`" >> "$GITHUB_STEP_SUMMARY"
+
+  # CD (День 21): той самий SHA, що щойно опубліковано, — на прод через SSM Run Command.
+  # Без SSH-ключів і без секретів AWS у GitHub: OIDC-токен job-а обмінюється на ключі ролі dwellio-ci-github
+  # (довіряє лише push у main цього репозиторію). Роль уміє одне — SSM-документ dwellio-deploy.
+  # Вмикається змінною репозиторію AWS_DEPLOY_ROLE_ARN (output ci_github_role_arn з terraform/bootstrap).
+  deploy:
+    name: Deploy to prod (SSM)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Vitaliy070516/dwellio' && vars.AWS_DEPLOY_ROLE_ARN != ''
+    needs: [images, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Два деплої одночасно на одному сервері = гонка за `git checkout` і `compose up`. Черга, не скасування.
+    concurrency:
+      group: deploy-prod
+      cancel-in-progress: false
+    defaults:
+      run:
+        shell: bash
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-north-1
+      AWS_ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+      AWS_ROLE_SESSION_NAME: gh-${{ github.run_id }}-${{ github.run_attempt }}
+      TAG: ${{ needs.images.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # Без стороннього action: токен бере сам раннер, а AssumeRoleWithWebIdentity робить AWS CLI.
+      - name: OIDC token
+        run: |
+          token_file="$RUNNER_TEMP/oidc-token"
+          curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value > "$token_file"
+          echo "AWS_WEB_IDENTITY_TOKEN_FILE=$token_file" >> "$GITHUB_ENV"
+
+      - name: Deploy (rollback on failure)
+        run: scripts/ci-deploy.sh "$TAG"
+
+      - name: Summary
+        if: success()
+        run: echo "Deployed \`$TAG\` (or skipped — see log if prod is down)" >> "$GITHUB_STEP_SUMMARY"

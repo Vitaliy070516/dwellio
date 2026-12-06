@@ -25,6 +25,7 @@ x-app-image: &app-image '${DWELLIO_IMAGE_PREFIX:-ghcr.io/vitaliy070516/dwellio}-
 # Спільне для всіх PHP-процесів (php-fpm, Reverb, воркери, разові artisan-команди).
 x-app: &app
     image: *app-image
+    # .env.prod — лише несекретна конфігурація (домен, драйвери AI, ліміти). Секрети — нижче адресно.
     env_file: .env.prod
     # Інфраструктурна «проводка» — тут, а не в .env.prod: її не можна випадково зламати правкою секретів.
     environment:
@@ -55,6 +56,17 @@ x-app: &app
         LOG_CHANNEL: stderr
         LOG_STDERR_FORMATTER: 'Monolog\Formatter\JsonFormatter'
         SESSION_SECURE_COOKIE: 'true'
+        # Секрети (День 21): з SSM через --env-file /run/dwellio/secrets.env (scripts/deploy.sh), локально —
+        # .env.prod.secrets. Перелік явний: PHP отримує рівно своє, без GRAFANA_ADMIN_PASSWORD чи пароля експортера.
+        APP_KEY: '${APP_KEY:?APP_KEY is required (SSM /dwellio/prod)}'
+        DB_PASSWORD: '${DB_PASSWORD:?DB_PASSWORD is required}'
+        REDIS_PASSWORD: '${REDIS_PASSWORD:?REDIS_PASSWORD is required}'
+        RABBITMQ_PASSWORD: '${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD is required}'
+        REVERB_APP_KEY: '${REVERB_APP_KEY:?REVERB_APP_KEY is required}'
+        REVERB_APP_SECRET: '${REVERB_APP_SECRET:?REVERB_APP_SECRET is required}'
+        # Ключі AI необов'язкові: без них — Fake-драйвери (*_DRIVER=fake у .env.prod).
+        ANTHROPIC_API_KEY: '${ANTHROPIC_API_KEY:-}'
+        VOYAGEAI_API_KEY: '${VOYAGEAI_API_KEY:-}'
     networks:
         - edge
         - backend
@@ -217,10 +229,18 @@ services:
         # під тиском пам'яті → бюджет «обнулився» б і платні виклики пішли далі. Краще помилка запису, ніж це.
         # appendonly: рестарт Redis не скидає денний лічильник $ (інакше рестарт = новий денний бюджет).
         # Пароль — бо Reverb шле в pub/sub серіалізований Application разом із secret (known issue Дня 6).
+        # Пароль — у конфіг-файлі в tmpfs, а не в `--requirepass` (аргументи видно в `ps` будь-кому на хості,
+        # known issue Дня 16). env -u прибирає його й з оточення процесу redis-server (/proc/<pid>/environ).
+        # docker-entrypoint.sh перезапускає redis-server під користувачем redis (без нього — root).
         command:
             - sh
             - -c
-            - exec redis-server --requirepass "$$REDIS_PASSWORD" --maxmemory 96mb --maxmemory-policy noeviction --appendonly yes --appendfsync everysec
+            - >-
+                umask 077 && printf 'requirepass %s\n' "$$REDIS_PASSWORD" > /run/redis/redis.conf && chown redis /run/redis/redis.conf &&
+                exec env -u REDIS_PASSWORD docker-entrypoint.sh redis-server /run/redis/redis.conf
+                --maxmemory 96mb --maxmemory-policy noeviction --appendonly yes --appendfsync everysec
+        tmpfs:
+            - '/run/redis:size=64k,mode=0755'
         environment:
             REDIS_PASSWORD: '${REDIS_PASSWORD:?REDIS_PASSWORD is required}'
             REDISCLI_AUTH: '${REDIS_PASSWORD:?REDIS_PASSWORD is required}'
@@ -468,8 +488,9 @@ services:
         image: 'prometheuscommunity/postgres-exporter:v0.21.1'
         environment:
             DATA_SOURCE_URI: 'pgsql:5432/${DB_DATABASE:-dwellio}?sslmode=disable'
-            DATA_SOURCE_USER: '${DB_USERNAME:-dwellio}'
-            DATA_SOURCE_PASS: '${DB_PASSWORD:?DB_PASSWORD is required}'
+            # pg_monitor, не власник БД (День 21): роль створює scripts/pg-exporter-role.sh під час деплою.
+            DATA_SOURCE_USER: dwellio_exporter
+            DATA_SOURCE_PASS: '${EXPORTER_DB_PASSWORD:?EXPORTER_DB_PASSWORD is required}'
         networks:
             - backend
             - obs

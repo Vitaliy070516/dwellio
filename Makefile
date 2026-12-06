@@ -2,7 +2,7 @@
 SAIL := ./vendor/bin/sail
 
 .DEFAULT_GOAL := help
-.PHONY: help up up-ollama up-obs up-workers up-all down test stan pint pint-check artisan shell composer check test-js queue-setup worker worker-generation workers-restart reverb-logs build reindex ai-usage search-eval search-stats openapi openapi-check demo-up demo-url demo-check demo-down tf-fmt tf-validate aws-login aws-whoami tf-bootstrap-plan tf-bootstrap-apply tf-init tf-plan tf-apply tf-destroy prod-build prod-up prod-migrate prod-seed prod-down prod-ps prod-logs prod-stats prod-smoke prod-push prod-backup restore-drill prod-restore backup-list restore-drill-s3 obs-check
+.PHONY: help up up-ollama up-obs up-workers up-all down test stan pint pint-check artisan shell composer check test-js queue-setup worker worker-generation workers-restart reverb-logs build reindex ai-usage search-eval search-stats openapi openapi-check demo-up demo-url demo-check demo-down tf-fmt tf-validate aws-login aws-whoami tf-bootstrap-plan tf-bootstrap-apply tf-init tf-plan tf-apply tf-destroy prod-build prod-up prod-migrate prod-seed prod-down prod-ps prod-logs prod-stats prod-smoke prod-push prod-backup restore-drill prod-restore backup-list restore-drill-s3 obs-check secrets-test
 
 help: ## Список команд
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-12s\033[0m %s\n",$$1,$$2}'
@@ -176,24 +176,30 @@ tf-destroy: ## Prod: згорнути все після демо (FinOps). State
 	$(call TF_AWS,$(AWS_PROFILE_TF),envs/prod) destroy -input=false
 
 # ---- Прод-стек (День 16): той самий compose.prod.yaml, що й на EC2 — локальна перевірка перед деплоєм ----
-# Потрібен .env.prod (cp .env.prod.example .env.prod; локально HTTP_PORT=8081, HTTPS_PORT=8443).
+# Потрібні .env.prod (конфігурація) і .env.prod.secrets (мок SSM): scripts/init-env-prod.sh localhost 8443.
 # `docker compose`, а не sail: прод-образ самодостатній, Sail тут ні до чого.
 PROD_TAG ?= $(shell git rev-parse --short=12 HEAD)
 # --profile obs: локальний прод-стек разом з observability (День 19), як і на сервері (deploy.sh).
-PROD_COMPOSE = DWELLIO_TAG=$(PROD_TAG) docker compose -p dwellio-prod -f compose.prod.yaml --env-file .env.prod --profile obs
+PROD_COMPOSE_CMD = docker compose -p dwellio-prod -f compose.prod.yaml --env-file .env.prod --env-file .env.prod.secrets --profile obs
+PROD_COMPOSE = DWELLIO_TAG=$(PROD_TAG) $(PROD_COMPOSE_CMD)
 PROD_URL ?= https://localhost:8443
 
 prod-build: ## Зібрати образи app і web з тегом git SHA (multi-stage Dockerfile)
 	$(PROD_COMPOSE) build
 	@docker images --format '{{.Repository}}:{{.Tag}}  {{.Size}}' | grep -E -- '-(app|web):$(PROD_TAG)'
 
+secrets-test: ## Перевірка scripts/fetch-secrets.sh на моку SSM (moto), без AWS
+	scripts/test-fetch-secrets.sh
+
 prod-up: ## Підняти прод-стек і дочекатися healthcheck-ів (міграції — make prod-migrate)
 	@mkdir -p backups/metrics # bind-mount для Alloy: інакше Docker створить каталог від root
 	$(PROD_COMPOSE) up -d --wait
 
-prod-migrate: ## Міграції + топологія RabbitMQ (DLQ) разовим контейнером
+prod-migrate: ## Міграції + топологія RabbitMQ (DLQ) + роль експортера (pg_monitor)
 	$(PROD_COMPOSE) run --rm app php artisan migrate --force
 	$(PROD_COMPOSE) run --rm app php artisan dwellio:rabbitmq-setup
+	@EXPORTER_DB_PASSWORD="$$(sed -n "s/^EXPORTER_DB_PASSWORD='\(.*\)'$$/\1/p" .env.prod.secrets)" \
+		DWELLIO_TAG=$(PROD_TAG) scripts/pg-exporter-role.sh $(PROD_COMPOSE_CMD)
 
 prod-seed: ## 300 демо-квартир + ембединги в черзі (на Voyage — менше $0.01)
 	$(PROD_COMPOSE) run --rm app php artisan db:seed --force

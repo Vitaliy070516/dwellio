@@ -24,7 +24,7 @@ version=$(docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$
 # Існуючий .env.prod (машина розробника) не чіпаємо: init-env-prod.sh на ньому завершиться помилкою.
 scripts/init-env-prod.sh localhost 8443
 
-compose=(docker compose -p dwellio-ci -f compose.prod.yaml --env-file .env.prod)
+compose=(docker compose -p dwellio-ci -f compose.prod.yaml --env-file .env.prod --env-file .env.prod.secrets)
 
 cleanup() {
     local code=$?
@@ -35,7 +35,7 @@ cleanup() {
         "${compose[@]}" logs --no-color --tail=80 >&2 || true
     fi
     "${compose[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
-    rm -f .env.prod
+    rm -f .env.prod .env.prod.secrets
     exit "$code"
 }
 trap cleanup EXIT

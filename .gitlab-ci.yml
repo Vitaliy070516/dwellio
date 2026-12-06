@@ -1,4 +1,4 @@
-stages: [lint, analyse, test, build]
+stages: [lint, analyse, test, build, deploy]
 
 default:
   image: php:8.4-cli
@@ -144,3 +144,30 @@ images:
         build app --output type=cacheonly
         build web --output type=cacheonly
       fi
+
+# CD (День 21): ручна кнопка деплою на прод — той самий scripts/ci-deploy.sh, що й у GitHub Actions.
+# Образи прод тягне з GHCR (їх публікує GitHub), тому деплоїмо SHA, який GitHub уже зібрав і перевірив.
+# Облікові дані — OIDC (id_tokens), секретів AWS у GitLab немає. Роль dwellio-ci-gitlab довіряє лише
+# main цього проєкту (gitlab_project_path у terraform/bootstrap). Вмикається змінною AWS_DEPLOY_ROLE_ARN.
+deploy:
+  stage: deploy
+  image:
+    name: amazon/aws-cli:2.32.0
+    entrypoint: ['']
+  cache: []
+  before_script: []
+  needs: []
+  id_tokens:
+    AWS_ID_TOKEN:
+      aud: sts.amazonaws.com
+  resource_group: prod # не більше одного деплою одночасно
+  variables:
+    AWS_REGION: eu-north-1
+    AWS_ROLE_SESSION_NAME: gl-$CI_PIPELINE_ID
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $AWS_DEPLOY_ROLE_ARN
+      when: manual
+  script:
+    - printf '%s' "$AWS_ID_TOKEN" > /tmp/oidc-token
+    - export AWS_WEB_IDENTITY_TOKEN_FILE=/tmp/oidc-token AWS_ROLE_ARN="$AWS_DEPLOY_ROLE_ARN"
+    - scripts/ci-deploy.sh "$(printf '%.12s' "$CI_COMMIT_SHA")"
