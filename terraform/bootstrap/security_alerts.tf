@@ -3,8 +3,9 @@
 # AWS Organizations (SCP), тому — детективний контроль: кожна така дія = лист на alert_email.
 #
 # Як це працює без витрат:
-#   - EventBridge отримує write-події CloudTrail (management events) на default bus БЕЗ окремого trail —
-#     це безкоштовно (AWS-service events). Trail знадобився б лише для read-подій (GetParameter) і архіву.
+#   - EventBridge отримує write-події CloudTrail (management events) на default bus лише за наявності trail
+#     з логуванням (cloudtrail.tf, День 26: без нього правило мовчало). Перша копія management-подій —
+#     безкоштовна; read-події (GetParameter) у правила зі станом ENABLED не потрапляють.
 #   - IAM — глобальний сервіс: його події приходять лише в us-east-1, тому друге правило і другий топік там.
 #   - SNS → email: 1 000 листів/міс у Free Tier; таких подій — одиниці на деплой.
 #

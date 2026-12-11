@@ -71,6 +71,18 @@ variable "github_repository" {
   default     = "Vitaliy070516/dwellio"
 }
 
+variable "github_repository_ids" {
+  description = "Числові ID власника і репозиторію для sub OIDC-токена GitHub (repo:Owner@id/repo@id:…); null — старий формат без ID. ID: gh api repos/<owner>/<repo> --jq '.owner.id, .id'"
+  type = object({
+    owner = number
+    repo  = number
+  })
+  default = {
+    owner = 19243876
+    repo  = 1464124786
+  }
+}
+
 variable "gitlab_project_path" {
   description = "group/project на gitlab.com для manual deploy-job; null — роль для GitLab не створюється"
   type        = string

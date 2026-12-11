@@ -12,7 +12,7 @@
 
 Головна ідея дизайну: **AI — ненадійна і платна залежність**. Тому кожен виклик LLM має fallback, ретраї з межею, DLQ і бюджет у Redis — у токенах на кожну ціль і в доларах на весь сервіс. Пошук працює навіть тоді, коли AI повністю лежить.
 
-> Статус (2026-12-06): **усі етапи плану завершено, крім живого прогону на AWS.** MVP, прод-образ і CI/CD, Terraform, observability, бекапи з перевіреним restore, Kubernetes з HPA під k6, стійкість гарячого шляху, фінальний review, SLO як код і розділ «100×». Terraform і CD написано й перевірено офлайн; деплой на EC2 чекає на верифікацію AWS-акаунта ([ADR-007](docs/adr/007-aws-access-projects-model.md)).
+> Статус (2026-12-11): **усі етапи плану завершено, включно з живим прогоном на AWS.** MVP, прод-образ і CI/CD, Terraform, observability, бекапи з перевіреним restore, Kubernetes з HPA під k6, стійкість гарячого шляху, фінальний review, SLO як код і розділ «100×». На EC2: `tf-apply` → деплой → smoke на справжньому домені, CD через GitHub OIDC + SSM з відкатом, бекап у S3 і restore drill — див. [Деплой на AWS](#деплой-на-aws). Інстанс піднімається на час демо і згортається (`make tf-destroy`).
 >
 > **Куди дивитися:** [SLO, бюджет помилок, RPO/RTO](docs/sre.md) · [що зламається при 100×](docs/scaling-100x.md) · [навантажувальні тести](docs/load-testing.md) · [демо за 5 хвилин](docs/demo.md) · [шпаргалка до співбесіди](docs/interview-cheatsheet.md) · [план](docs/roadmap.md) і [журнал рішень по днях](docs/architecture.md).
 
@@ -39,7 +39,7 @@ flowchart LR
         WG["worker:<br/>generation"]
     end
 
-    PG[("PostgreSQL 17<br/>+ pgvector")]
+    PG[("PostgreSQL 18<br/>+ pgvector")]
     Redis[("Redis<br/>кеш · rate limit ·<br/>бюджет токенів · pub/sub")]
     MQ[["RabbitMQ<br/>+ DLQ"]]
     LLM["LLM / Embeddings<br/>Ollama (dev) ·<br/>Claude + Voyage (prod)"]
@@ -110,7 +110,7 @@ sequenceDiagram
 
 ## Стек
 
-**Backend:** PHP 8.4, Laravel 13, Laravel AI SDK, Laravel Reverb · **Дані:** PostgreSQL 17 + pgvector, Redis, RabbitMQ · **AI:** Ollama (`bge-m3`, `qwen2.5:3b`) локально за $0, Anthropic Claude + Voyage AI у проді, Fake-и в тестах · **Якість:** Pest (Feature / Unit / Architecture), Vitest + jsdom (фронт), PHPStan `level: max`, Pint · **DevOps:** Docker / Sail, GitHub Actions + GitLab CI, Terraform (AWS), k3d + k6 · **Observability:** Prometheus, Loki, Grafana (профіль `obs`).
+**Backend:** PHP 8.4, Laravel 13, Laravel AI SDK, Laravel Reverb · **Дані:** PostgreSQL 18 + pgvector 1.0, Redis, RabbitMQ · **AI:** Ollama (`bge-m3`, `qwen2.5:3b`) локально за $0, Anthropic Claude + Voyage AI у проді, Fake-и в тестах · **Якість:** Pest (Feature / Unit / Architecture), Vitest + jsdom (фронт), PHPStan `level: max`, Pint · **DevOps:** Docker / Sail, GitHub Actions + GitLab CI, Terraform (AWS), k3d + k6 · **Observability:** Prometheus, Loki, Grafana (профіль `obs`).
 
 ## Швидкий старт
 
@@ -178,7 +178,7 @@ make demo-up
 
 Одна команда збирає фронт, кешує конфіг у режимі `DEMO_MODE` (лише читання квартир, жорсткіші ліміти, `APP_DEBUG=false`), проганяє чеклист `demo:check`, прогріває моделі Ollama і відкриває Quick Tunnel (`*.trycloudflare.com`, без акаунта, адреса нова при кожному старті). `.env` не змінюється.
 
-**Демо-посилання:** постійного немає свідомо — Quick Tunnel дає нову адресу при кожному старті, а демо крутиться на ноутбуці з локальною Ollama (пошук ~8 с на CPU). Живе посилання — на запит, на час співбесіди (`make demo-url`). Постійна адреса з'явиться разом із деплоєм на AWS (день 26).
+**Демо-посилання:** постійного немає свідомо — Quick Tunnel дає нову адресу при кожному старті, а демо крутиться на ноутбуці з локальною Ollama (пошук ~8 с на CPU). Живе посилання — на запит, на час співбесіди (`make demo-url`). Прод на AWS піднімається на час демо (≈ 10 хв, ≈ $0.7/добу) — див. [Деплой на AWS](#деплой-на-aws).
 
 Повернутися до локальної розробки:
 
@@ -270,7 +270,7 @@ make check
 ## Інфраструктура
 
 - **Terraform** ([`terraform/`](terraform)): VPC з однією публічною підмережею без NAT, Security Group лише 80/443 (доступ адміністратора — SSM Session Manager, без SSH), EC2 `t3.small` з IMDSv2 і зашифрованим gp3 ([ADR-006](docs/adr/006-ec2-instance-size.md): RAM процесів виміряно, 1 ГБ не вистачає), Elastic IP, приватний S3-бакет для `pg_dump` (versioning, SSE, lifecycle 30 днів, TLS-only), IAM-роль інстансу з правом лише **писати** бекапи. Remote state — S3 з нативним lock-файлом.
-- **Bootstrap акаунта** ([`terraform/bootstrap`](terraform/bootstrap)) — окремий стек, який переживає `destroy` проду: state-бакет (`prevent_destroy`), два бюджети (net-витрати $1 і швидкість витрати кредитів — бюджет за замовчуванням рахує після кредитів і на Free Plan мовчить), IAM-політика Terraform з least privilege і **permissions boundary** (право `CreateRole` без стелі = ескалація до адміна). Доступ — лише `aws login` + MFA, жодних access keys. Те, чого IAM не закриває без AWS Organizations (deployer може дістатися секретів через новий інстанс, `user_data` або trust ролі), ловить алерт CloudTrail → EventBridge → email за $0.
+- **Bootstrap акаунта** ([`terraform/bootstrap`](terraform/bootstrap)) — окремий стек, який переживає `destroy` проду: state-бакет (`prevent_destroy`), два бюджети (net-витрати $1 і швидкість витрати кредитів — бюджет за замовчуванням рахує після кредитів і на Free Plan мовчить), IAM-політика Terraform з least privilege і **permissions boundary** (право `CreateRole` без стелі = ескалація до адміна). Доступ — лише `aws login` + MFA, жодних access keys. Те, чого IAM не закриває без AWS Organizations (deployer може дістатися секретів через новий інстанс, `user_data` або trust ролі), ловить алерт CloudTrail trail → EventBridge → email (≈ $0; trail виявився обов'язковим — знайдено наживо на Дні 26).
 
 ```bash
 make tf-validate
@@ -289,6 +289,28 @@ make prod-backup restore-drill
 ```
 
 - **AWS** — з тижня 3, за [ранбуком безпечного старту](docs/runbooks/aws-account-setup.md): вхід через AWS Builder ID з MFA, ланцюжок ролей без IAM-користувачів і access keys: `dwellio-owner` (bootstrap) → `dwellio-terraform-deployer` (щодня, [ADR-007](docs/adr/007-aws-access-projects-model.md)), ліміти в консолях Anthropic / Voyage, `terraform destroy` після демо.
+
+### Деплой на AWS
+
+```mermaid
+flowchart LR
+    dev["WSL2<br/>make tf-apply<br/>(deployer, MFA)"] -->|Terraform| aws
+    gh["GitHub Actions<br/>push у main"] -->|"OIDC → роль dwellio-ci-github<br/>ssm:SendCommand"| ssm["SSM-документ<br/>dwellio-deploy"]
+    gh -->|"образи :git-sha"| ghcr[("GHCR")]
+    subgraph aws["AWS eu-north-1 · VPC без NAT"]
+        ssm --> ec2["EC2 t3.small · EIP<br/>Caddy TLS · php-fpm · Reverb<br/>воркери · Postgres · Redis · RabbitMQ<br/>Prometheus · Loki · Grafana"]
+        ec2 -->|"IMDSv2, роль інстансу"| param[("SSM Parameter Store<br/>/dwellio/prod/*")]
+        ec2 -->|"systemd timer, pg_dump"| s3[("S3 бекапи")]
+    end
+    ghcr -->|pull| ec2
+    user(("браузер")) -->|"HTTPS / WSS 443"| ec2
+```
+
+Живий прогін (2026-12-11, [журнал Дня 26](docs/architecture.md)): `tf-apply` з першої спроби (31 ресурс, жодного `AccessDenied` у deployer-а), перший деплой через SSM Run Command → `prod-smoke` на `https://<EIP>.sslip.io` (Let's Encrypt, WebSocket 101, генерація до `completed`), бекап у S3 і restore drill із S3 — `PASSED`. 16 контейнерів займають ≈ 1 ГБ із 2 ГБ, swap не використовується — прогноз [ADR-006](docs/adr/006-ec2-instance-size.md) підтвердився із запасом. **CD:** push у `main` → CI → OIDC (без ключів AWS у GitHub) → SSM-документ `dwellio-deploy` ≈ 40 с; деплой, що впав, сам відкочується на останню успішну версію (перевірено: 21 с).
+
+- **Вартість:** ≈ $0.03/год (`t3.small` + публічний IPv4) ≈ **$0.7 на добу**, лише поки інстанс живий; S3, SSM, EventBridge, SNS — у межах Free Tier. Сторож — два AWS Budgets з `terraform/bootstrap`.
+- **Згорнути:** `make backup-pull` (копія дампів локально) → `make tf-destroy` (просить ввести ім'я бакета). Bootstrap (state, бюджети, ролі, OIDC) лишається, наступний підйом — `make tf-plan tf-apply` + `scripts/deploy.sh <sha>`, ≈ 10 хв.
+- **Що знайшов живий прогін:** плаваючий тег `pgvector:pg18` приніс на сервер мажорну 1.0.0, а drill на ноутбуці — 0.8.7 (звірка розширень із маніфестом впала) → точний тег `1.0.0-pg18-trixie` скрізь, drill бере версію з маніфесту; GitHub видає OIDC `sub` з незмінними ID (`repo:Owner@<id>/repo@<id>:…`) — trust ролі зі старим форматом давав `AccessDenied`; SCP керуючої організації AWS забороняє `us-east-1`, тож IAM-частину алерту M3 у цьому акаунті не створити; а EC2-частина мовчала, доки не додали CloudTrail trail (без нього EventBridge не бачить API-подій) — тепер dry-run `RunInstances` → лист за ≈ 30 с.
 - **Kubernetes** ([ранбук](docs/runbooks/k8s-local.md), [`k8s/`](k8s)): k3d у WSL2, Kustomize `base` + overlays `local` / `prod`. php-fpm і Caddy — одним подом (одна версія коду під час rolling update), Reverb і воркери — окремими Deployment-ами з HPA, Postgres / Redis / RabbitMQ — StatefulSet-и з PVC за NetworkPolicy, міграції — Job. `scripts/smoke.sh` проходить через Ingress кластера до генерації `completed`. Секрети в prod-overlay — External Secrets з SSM. Навантаження k6 і HPA під ним — [`docs/load-testing.md`](docs/load-testing.md).
 
 ```bash

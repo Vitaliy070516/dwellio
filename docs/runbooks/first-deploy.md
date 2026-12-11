@@ -136,6 +136,7 @@ make tf-destroy
 | `missing in SSM /dwellio/prod: …` | `make tf-apply` ще не створив параметри, або їх видалили: `make tf-plan` покаже, яких бракує |
 | `dc …` після перезавантаження: `secrets.env: no such file` | `/run` — tmpfs, файл зникає з reboot: `scripts/fetch-secrets.sh /run/dwellio/secrets.env` |
 | CI-деплой: `No running dwellio-prod-app — deploy skipped` | прод згорнуто (`tf-destroy`) або зупинено — це не помилка |
+| CI-деплой: exit 254 одразу, у CloudTrail `AssumeRoleWithWebIdentity` → `AccessDenied` | `sub` токена не збігся з trust ролі: справжній `sub` — у полі `userIdentity.userName` події (GitHub видає формат з ID `repo:Owner@<id>/repo@<id>:…`, змінна `github_repository_ids` у bootstrap) |
 | CI-деплой упав і відкотився | вивід SSM — у логах job-а; на сервері `.deploy-history` показує, яка версія зараз |
 | Caddy не отримує сертифікат | `dc logs web`: порт 80 має бути відкритий (HTTP-01), DNS `app_domain` → EIP |
 | Сторінка без стилів / 404 на `/build/*` | образи `app` і `web` з різних тегів — `deploy.sh` тягне обидва з одним SHA |

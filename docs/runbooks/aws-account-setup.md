@@ -72,14 +72,14 @@ make aws-login p=dwellio-owner
 make tf-bootstrap-plan
 ```
 
-Перевірити план: 1 бакет `dwellio-tfstate-<account>` (+ versioning, SSE, public access block, policy, lifecycle), 2 бюджети, 3 запобіжники акаунта (блок публічного доступу S3 на весь акаунт, заборона публічних snapshot EBS і AMI), IAM deployer (2 політики — основна й `-iam`, роль, 2 прив'язки) + boundary, і з Дня 21 — CD: OIDC-провайдер GitHub, роль `dwellio-ci-github` з політикою `dwellio-ci-deploy` і SSM-документ `dwellio-deploy`, і з Дня 25 — алерт M3: 2 правила EventBridge (`dwellio-m3-ec2` у регіоні, `dwellio-m3-iam` у `us-east-1`), 2 топіки SNS `dwellio-security-alerts` з email-підпискою й політикою (усього 34 ресурси). **Жодних** `aws_iam_user` / `aws_iam_access_key`.
+Перевірити план: 1 бакет `dwellio-tfstate-<account>` (+ versioning, SSE, public access block, policy, lifecycle), 2 бюджети, 3 запобіжники акаунта (блок публічного доступу S3 на весь акаунт, заборона публічних snapshot EBS і AMI), IAM deployer (2 політики — основна й `-iam`, роль, 2 прив'язки) + boundary, і з Дня 21 — CD: OIDC-провайдер GitHub, роль `dwellio-ci-github` з політикою `dwellio-ci-deploy` і SSM-документ `dwellio-deploy`, і з Дня 25 — алерт M3: 2 правила EventBridge (`dwellio-m3-ec2` у регіоні, `dwellio-m3-iam` у `us-east-1`), 2 топіки SNS `dwellio-security-alerts` з email-підпискою й політикою (усього 34 ресурси); з Дня 26 — trail `dwellio-audit` з бакетом логів (+7), а IAM-частина в акаунті «AWS Projects» вимкнена (`m3_iam_alerts = false`). **Жодних** `aws_iam_user` / `aws_iam_access_key`.
 
 ```bash
 make tf-bootstrap-apply
 ```
 
 - [ ] Підтвердити підписку на листи AWS Budgets, якщо прийде запит.
-- [ ] Підтвердити **дві** підписки SNS `dwellio-security-alerts` (регіон і `us-east-1`) — без кліку в листі алерт M3 мовчить.
+- [ ] Підтвердити підписки SNS `dwellio-security-alerts` (регіон і, якщо `m3_iam_alerts = true`, `us-east-1`) — без кліку в листі алерт M3 мовчить.
 - [ ] Billing → Budgets: видно `dwellio-net-spend` ($1, після кредитів) і `dwellio-credit-burn` (до вирахування кредитів).
 
 State bootstrap лежить локально в `terraform/bootstrap/terraform.tfstate` (у `.gitignore`). Секретів у ньому немає; якщо його втратити, ресурси повертаються через `terraform import`.
@@ -162,7 +162,11 @@ docker run --rm -it -u $(id -u):$(id -g) -e HOME=/tmp -v ~/.aws:/tmp/.aws amazon
 | `dwellio-m3-ec2` | регіон стеку | `RunInstances`, `ModifyInstanceAttribute`, `AssociateIamInstanceProfile`, `ReplaceIamInstanceProfileAssociation` |
 | `dwellio-m3-iam` | `us-east-1` (IAM глобальний — його події лише там) | `UpdateAssumeRolePolicy`, `CreateRole`, `PutRolePolicy`, `AttachRolePolicy`, `AddRoleToInstanceProfile`, `CreateOpenIDConnectProvider` |
 
-- **Вартість — $0:** write-події CloudTrail приходять у default bus EventBridge без trail; SNS email — у Free Tier.
+> **Акаунт моделі «AWS Projects» (День 26, наживо):** SCP керуючої організації AWS забороняє будь-які дії поза домашнім регіоном, зокрема в `us-east-1` (навіть `sns:ListTopics`). Тому `dwellio-m3-iam` у цьому акаунті не створити — `m3_iam_alerts = false` у `terraform.tfvars`; працює лише `dwellio-m3-ec2`. Перевірено наживо (після додавання trail): `aws ec2 run-instances --dry-run` → правило спрацювало за ≈ 30 с, SNS доставив лист з `errorCode Client.DryRunOperation` (dry-run теж пише подію в CloudTrail — безкоштовний тест алерту). Метрики для діагностики: `AWS/Events TriggeredRules` / `FailedInvocations` правила і `AWS/SNS NumberOfNotificationsDelivered` топіка.
+>
+> **Компенсація прогалини IAM** (історія подій `us-east-1` теж закрита): trust і права ролей `dwellio-terraform-deployer` / `dwellio-ci-github` описано в bootstrap, тож будь-яку їх підміну показує `make tf-bootstrap-plan` (дрейф ≠ «No changes»); нові чужі ролі — `aws iam list-roles --query 'Roles[?!starts_with(RoleName, `AWS`)].[RoleName,CreateDate]'` після кожної сесії. Це періодична перевірка, а не алерт — чесна межа акаунта.
+
+- **Вартість ≈ $0:** write-події CloudTrail потрапляють у default bus EventBridge **лише за наявності trail з логуванням** — trail `dwellio-audit` (`cloudtrail.tf`, День 26: без нього правило не спрацювало жодного разу). Перша копія management-подій безкоштовна, S3-бакет `dwellio-audit-<account>` — центи, lifecycle 30 днів; SNS email — у Free Tier.
 - **Хто може вимкнути:** лише `dwellio-owner`. У deployer і CI-ролі немає жодної дії `events:*` / `sns:*`, а імена не мають префікса `dwellio-prod-`, на який розраховані їхні права.
 - **Шум прийнято свідомо:** власний `make tf-apply` теж дає листи. У листі — `eventName`, ARN виконавця, IP і user agent: звірити з тим, чи деплоїв ти сам.
 - **Чого не бачить:** read-події (`ssm:GetParameter` — саме читання секрету) у EventBridge без trail не потрапляють; trail з read-подіями — платний за обсягом. Ловимо крок *до* читання: новий інстанс, user_data, роль, trust.

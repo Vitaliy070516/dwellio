@@ -10,6 +10,12 @@
 # результат. Довільну команду на сервері CI виконати не може — на відміну від AWS-RunShellScript.
 
 locals {
+  # owner@id/repo@id, якщо ID задано; інакше — старий формат owner/repo.
+  github_sub_repository = var.github_repository_ids == null ? var.github_repository : format(
+    "%s@%d/%s@%d",
+    split("/", var.github_repository)[0], var.github_repository_ids.owner,
+    split("/", var.github_repository)[1], var.github_repository_ids.repo,
+  )
   deploy_instance_name = "${var.name_prefix}-app"
   deploy_document_arn  = "arn:${local.partition}:ssm:${var.region}:${local.account}:document/dwellio-deploy"
   oidc_audience        = "sts.amazonaws.com"
@@ -120,10 +126,13 @@ data "aws_iam_policy_document" "github_trust" {
     }
 
     # Лише push у main цього репозиторію: ні PR (навіть з форку), ні інші гілки, ні інші репозиторії.
+    # День 26 (наживо): GitHub видає sub з незмінними ID — repo:Owner@<id>/repo@<id>:ref:… — і старий формат
+    # без ID STS відхиляв (AccessDenied у CloudTrail, userName показує справжній sub). ID захищають від
+    # «воскресіння» імені: видалений і заново створений репозиторій з тим самим ім'ям має інший repo_id.
     condition {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = ["repo:${var.github_repository}:ref:refs/heads/main"]
+      values   = ["repo:${local.github_sub_repository}:ref:refs/heads/main"]
     }
   }
 }
