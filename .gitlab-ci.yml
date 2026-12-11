@@ -20,7 +20,7 @@ default:
 # Postgres + pgvector для job-ів, яким потрібна БД (openapi, pest). Прихований job — шаблон для `extends`.
 .pgsql:
   services:
-    - name: pgvector/pgvector:pg17
+    - name: pgvector/pgvector:1.0.0-pg18-trixie
       alias: pgsql
   variables:
     POSTGRES_DB: testing

@@ -124,21 +124,32 @@ resource "aws_sns_topic_policy" "security_alerts" {
 }
 
 # ---- Глобальна частина: IAM (події лише в us-east-1) ----
+# Вимикається через var.m3_iam_alerts: в акаунті моделі «AWS Projects» (День 26) SCP керуючої організації AWS
+# забороняє будь-які дії поза домашнім регіоном, зокрема в us-east-1 — тож правило на IAM-події там не створити.
+# Регіональне правило EC2 вище працює; прогалину і компенсацію описано в docs/runbooks/aws-account-setup.md (M3).
+
+locals {
+  m3_iam_count = var.m3_iam_alerts ? 1 : 0
+}
+
 
 resource "aws_sns_topic" "security_alerts_global" {
   provider = aws.us_east_1
+  count    = local.m3_iam_count
   name     = "dwellio-security-alerts"
 }
 
 resource "aws_sns_topic_subscription" "security_alerts_global_email" {
   provider  = aws.us_east_1
-  topic_arn = aws_sns_topic.security_alerts_global.arn
+  count     = local.m3_iam_count
+  topic_arn = aws_sns_topic.security_alerts_global[0].arn
   protocol  = "email"
   endpoint  = var.alert_email
 }
 
 resource "aws_cloudwatch_event_rule" "m3_iam" {
   provider    = aws.us_east_1
+  count       = local.m3_iam_count
   name        = "dwellio-m3-iam"
   description = "M3: IAM changes to roles and trust that outlive a revoked deployer session"
 
@@ -154,8 +165,9 @@ resource "aws_cloudwatch_event_rule" "m3_iam" {
 
 resource "aws_cloudwatch_event_target" "m3_iam" {
   provider = aws.us_east_1
-  rule     = aws_cloudwatch_event_rule.m3_iam.name
-  arn      = aws_sns_topic.security_alerts_global.arn
+  count    = local.m3_iam_count
+  rule     = aws_cloudwatch_event_rule.m3_iam[0].name
+  arn      = aws_sns_topic.security_alerts_global[0].arn
 
   input_transformer {
     input_paths    = local.m3_input_paths
@@ -164,10 +176,12 @@ resource "aws_cloudwatch_event_target" "m3_iam" {
 }
 
 data "aws_iam_policy_document" "security_alerts_global_publish" {
+  count = local.m3_iam_count
+
   statement {
     sid       = "EventBridgeM3Rule"
     actions   = ["sns:Publish"]
-    resources = [aws_sns_topic.security_alerts_global.arn]
+    resources = [aws_sns_topic.security_alerts_global[0].arn]
 
     principals {
       type        = "Service"
@@ -177,13 +191,14 @@ data "aws_iam_policy_document" "security_alerts_global_publish" {
     condition {
       test     = "ArnEquals"
       variable = "aws:SourceArn"
-      values   = [aws_cloudwatch_event_rule.m3_iam.arn]
+      values   = [aws_cloudwatch_event_rule.m3_iam[0].arn]
     }
   }
 }
 
 resource "aws_sns_topic_policy" "security_alerts_global" {
   provider = aws.us_east_1
-  arn      = aws_sns_topic.security_alerts_global.arn
-  policy   = data.aws_iam_policy_document.security_alerts_global_publish.json
+  count    = local.m3_iam_count
+  arn      = aws_sns_topic.security_alerts_global[0].arn
+  policy   = data.aws_iam_policy_document.security_alerts_global_publish[0].json
 }

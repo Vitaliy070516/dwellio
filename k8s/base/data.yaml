@@ -55,7 +55,7 @@ spec:
         # chmod g+rwX на томі, а Postgres відмовляється стартувати з PGDATA, ширшим за 0750.
       containers:
         - name: postgres
-          image: pgvector/pgvector:pg18
+          image: pgvector/pgvector:1.0.0-pg18-trixie
           # Ті самі налаштування, що в compose.prod.yaml (бюджет ADR-006).
           args:
             - -c

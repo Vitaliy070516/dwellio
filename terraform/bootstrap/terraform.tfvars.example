@@ -8,3 +8,6 @@ monthly_credit_burn_usd = "15"
 operator_role_arn       = "arn:aws:iam::123456789012:role/managed/AccountFullAccessRole"
 # GitLab-дзеркало для manual deploy-job (group/project на gitlab.com); без нього роль GitLab не створюється.
 # gitlab_project_path   = "you/dwellio"
+
+# false, якщо SCP організації забороняє us-east-1 (акаунт «AWS Projects»): тоді M3 стежить лише за EC2 у регіоні.
+# m3_iam_alerts = false

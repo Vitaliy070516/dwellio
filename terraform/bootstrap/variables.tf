@@ -76,3 +76,9 @@ variable "gitlab_project_path" {
   type        = string
   default     = null
 }
+
+variable "m3_iam_alerts" {
+  description = "Друге правило M3 на IAM-події в us-east-1. false — якщо SCP організації забороняє us-east-1 (акаунт «AWS Projects»)."
+  type        = bool
+  default     = true
+}

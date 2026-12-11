@@ -40,7 +40,10 @@ t1=$(now_ms)
 
 # ---- 2. одноразовий Postgres ----
 major=$(($(json_get '["database"]["server_version_num"]') / 10000))
-image="${DRILL_IMAGE:-pgvector/pgvector:pg$major}"
+# Версія pgvector — з маніфесту, а не плаваючий тег pg<major>: інакше drill відновлює дамп на тій версії,
+# що випадково лежить у кеші Docker (День 26: прод на 1.0.0, ноутбук на 0.8.7 → FAIL на звірці розширень).
+vector_version=$(json_get '["database"]["extensions"].get("vector", "")')
+image="${DRILL_IMAGE:-pgvector/pgvector:${vector_version:+$vector_version-}pg$major}"
 container="dwellio-restore-drill-$$"
 db=dwellio
 user=dwellio

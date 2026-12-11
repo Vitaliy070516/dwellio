@@ -60,7 +60,7 @@ make k8s-smoke
 Якщо Docker Hub повільний, образи сховищ можна взяти з локального Docker замість завантаження. Лише через tar з однією платформою: Docker Desktop з containerd image store зберігає мультиплатформний індекс без шарів інших платформ, і `k3d image import <образ>` «успішно» нічого не імпортує.
 
 ```bash
-docker save --platform linux/amd64 -o /tmp/dwellio-data-images.tar pgvector/pgvector:pg18 redis:8-alpine rabbitmq:4-alpine
+docker save --platform linux/amd64 -o /tmp/dwellio-data-images.tar pgvector/pgvector:1.0.0-pg18-trixie redis:8-alpine rabbitmq:4-alpine
 ```
 
 ```bash

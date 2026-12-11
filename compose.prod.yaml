@@ -198,7 +198,7 @@ services:
 
     # ---- Дані: лише мережа backend (internal), без ports ----
     pgsql:
-        image: 'pgvector/pgvector:pg18'
+        image: 'pgvector/pgvector:1.0.0-pg18-trixie'
         # Під бюджет ADR-006: 30 з'єднань (4 fpm + 2 воркери + Reverb + artisan + запас) замість 100 дефолтних —
         # кожне з'єднання = окремий процес Postgres із власною пам'яттю.
         command:

@@ -118,7 +118,7 @@ services:
         mem_limit: 256m
 
     pgsql:
-        image: 'pgvector/pgvector:pg18'
+        image: 'pgvector/pgvector:1.0.0-pg18-trixie'
         # Як у compose.prod.yaml: SSD → random_page_cost 1.1, інакше планувальник ігнорує GIN trigram (День 24).
         command: ['postgres', '-c', 'random_page_cost=1.1']
         ports:
