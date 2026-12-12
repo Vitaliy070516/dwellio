@@ -825,9 +825,9 @@ dwellio/
 - **Точні теги сховищ даних** (урок Дня 26 про pgvector): `rabbitmq:4.4.1-alpine` / `4.4.1-management-alpine`, `redis:8.12.0-alpine` у compose, k8s і обох CI. Dev-Redis був на `redis:alpine` (8.8.1), прод — на `8-alpine` (8.12.0): ще один непомічений дрейф.
 - Шпаргалка: історія «живий прогін знайшов те, чого не ловить CI»; README і ранбук observability — нові алерти.
 
-*Перевірено:* `make check` — Pint, PHPStan max, OpenAPI, Pest 519, Vitest 45; `make obs-check` — 37 правил, тести зелені; `actionlint`; локальний прод-стек з усіма змінами піднявся (`--wait`, новий healthcheck RabbitMQ), експортер бачить обидва Redis.
+*Перевірено:* `make check` — Pint, PHPStan max, OpenAPI, Pest 519, Vitest 45; `make obs-check` — 37 правил, тести зелені; `actionlint`; `make k8s-validate` — обидва overlay-і з новими тегами, server-side dry-run у k3d `OK` (попередження PSA `restricted` для Redis / Postgres / RabbitMQ — очікувані: офіційні образи стартують root-ом і скидають права в entrypoint, namespace у режимі `baseline` enforce + `restricted` warn); локальний прод-стек з усіма змінами піднявся (`--wait`, новий healthcheck RabbitMQ), експортер бачить обидва Redis.
 
-*Не перевірено:* `DwellioRedisCacheDown` до `firing` наживо (лише promtool: `for: 5m`); healthcheck RabbitMQ на `t3.small` (прод згорнуто) — очікуваний простій CPU нижче ≈ 13%; `make k8s-validate` після зміни тегів (лише рядки образів); Ollama зафіксовано на `ollama/ollama:0.40.18` (версія, на якій знято всі цифри якості пошуку).
+*Не перевірено:* `DwellioRedisCacheDown` до `firing` наживо (лише promtool: `for: 5m`); healthcheck RabbitMQ на `t3.small` (прод згорнуто) — очікуваний простій CPU нижче ≈ 13%; Ollama зафіксовано на `ollama/ollama:0.40.18` (версія, на якій знято всі цифри якості пошуку).
 
 ## 5. Відкриті питання (ADR)
  
