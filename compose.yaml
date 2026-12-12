@@ -138,7 +138,7 @@ services:
             retries: 3
             timeout: 5s
     redis:
-        image: 'redis:alpine'
+        image: 'redis:8.12.0-alpine'
         ports:
             - '${FORWARD_REDIS_PORT:-6379}:6379'
         volumes:
@@ -152,7 +152,7 @@ services:
     # Кеш пошуку (День 24): без персистентності, allkeys-lru — переповнення витісняє старі запити,
     # а не ламає rate limit і бюджет у `redis` (там noeviction). Недоступний → пошук без кешу (fail-open).
     redis-cache:
-        image: 'redis:alpine'
+        image: 'redis:8.12.0-alpine'
         command: ['redis-server', '--maxmemory', '32mb', '--maxmemory-policy', 'allkeys-lru', '--save', '', '--appendonly', 'no']
         networks:
             - sail
@@ -162,7 +162,7 @@ services:
             timeout: 5s
         mem_limit: 64m
     rabbitmq:
-        image: 'rabbitmq:4-management-alpine'
+        image: 'rabbitmq:4.4.1-management-alpine'
         hostname: rabbitmq
         ports:
             - '${FORWARD_RABBITMQ_PORT:-5672}:5672'
@@ -175,16 +175,21 @@ services:
             - 'sail-rabbitmq:/var/lib/rabbitmq'
         networks:
             - sail
+        # Не rabbitmq-diagnostics: кожен виклик піднімає окрему Erlang VM (≈ 1–10 с CPU), і раз на 10 с це тримало
+        # брокер без жодного з'єднання на ≈ 47% ядра (заміряно cgroup на Дні 28; на t3.small — сплески 15–30% і
+        # ≈ 13% CPU простою з базових 20%). Та сама знахідка, що й у k8s на Дні 22 — там readiness давно TCP.
+        # AMQP-порт слухає лише після завершення завантаження, тож для depends_on і `up --wait` цього досить.
         healthcheck:
-            test: ['CMD', 'rabbitmq-diagnostics', '-q', 'ping']
+            test: ['CMD', 'nc', '-z', '127.0.0.1', '5672']
             interval: 10s
+            start_period: 30s
             retries: 5
             timeout: 10s
 
     # ---- profile: ollama (локальна LLM + embeddings, $0) ----
     ollama:
         profiles: ['ollama']
-        image: 'ollama/ollama:latest'
+        image: 'ollama/ollama:0.40.18'
         environment:
             # За замовчуванням Ollama вивантажує модель після 5 хв простою, і наступний гість демо
             # чекає холодний старт (~25 с ембединги + розбір запиту). 30m — компроміс з RAM ноутбука.

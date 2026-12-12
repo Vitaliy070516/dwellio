@@ -236,7 +236,7 @@ services:
         mem_limit: 384m
 
     redis:
-        image: 'redis:8-alpine'
+        image: 'redis:8.12.0-alpine'
         # noeviction (ADR-006): у Redis лежать лічильники бюджету AI і rate limit. LRU тихо витіснив би їх
         # під тиском пам'яті → бюджет «обнулився» б і платні виклики пішли далі. Краще помилка запису, ніж це.
         # appendonly: рестарт Redis не скидає денний лічильник $ (інакше рестарт = новий денний бюджет).
@@ -274,7 +274,7 @@ services:
     # тримати його поряд із лічильниками бюджету під noeviction = DoS-вектор (docs/load-testing.md, 6.1).
     # Той самий пароль, що й у `redis`: один секрет, мережа backend internal.
     redis-cache:
-        image: 'redis:8-alpine'
+        image: 'redis:8.12.0-alpine'
         command:
             - sh
             - -c
@@ -300,7 +300,7 @@ services:
 
     rabbitmq:
         # Без -management: веб-UI на проді не потрібен (≈ 50–80 МБ RAM і ще один порт). Метрики — rabbitmq_prometheus.
-        image: 'rabbitmq:4-alpine'
+        image: 'rabbitmq:4.4.1-alpine'
         hostname: rabbitmq
         environment:
             RABBITMQ_DEFAULT_USER: '${RABBITMQ_USER:-dwellio}'
@@ -314,10 +314,14 @@ services:
             - backend
             # :15692 (rabbitmq_prometheus) — для Prometheus. AMQP-порт з obs теж видно, але без пароля він марний.
             - obs
+        # Не rabbitmq-diagnostics: кожен виклик піднімає окрему Erlang VM (≈ 1–10 с CPU), і раз на 10 с це тримало
+        # брокер без жодного з'єднання на ≈ 47% ядра (заміряно cgroup на Дні 28; на t3.small — сплески 15–30% і
+        # ≈ 13% CPU простою з базових 20%). Та сама знахідка, що й у k8s на Дні 22 — там readiness давно TCP.
+        # AMQP-порт слухає лише після завершення завантаження, тож для depends_on і `up --wait` цього досить.
         healthcheck:
-            test: ['CMD', 'rabbitmq-diagnostics', '-q', 'ping']
+            test: ['CMD', 'nc', '-z', '127.0.0.1', '5672']
             interval: 10s
-            timeout: 10s
+            timeout: 5s
             retries: 6
             start_period: 30s
         restart: unless-stopped

@@ -58,9 +58,24 @@ scrape_configs:
     static_configs:
       - targets: ['alloy:12345']
 
+  # Multi-target (День 28): один redis_exporter скрейпить обидва Redis через /scrape?target=…; role розрізняє
+  # «стан» (noeviction: бюджет, rate limit, запобіжник) і кеш пошуку (allkeys-lru, ADR-008). До цього кеш
+  # ніхто не бачив — ні пам'яті, ні витіснень. `up` тут = чи живий експортер; чи живий Redis — `redis_up`.
   - job_name: redis
+    metrics_path: /scrape
     static_configs:
-      - targets: ['redis-exporter:9121']
+      - targets: ['redis://redis:6379']
+        labels: { role: state }
+      - targets: ['redis://redis-cache:6379']
+        labels: { role: cache }
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__address__]
+        regex: 'redis://([^:]+):.*'
+        target_label: instance
+      - target_label: __address__
+        replacement: redis-exporter:9121
 
   - job_name: postgres
     static_configs:

@@ -171,7 +171,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: redis
-          image: redis:8-alpine
+          image: redis:8.12.0-alpine
           # Як у compose.prod.yaml: пароль — у конфіг-файлі в tmpfs (не в аргументах, які видно в ps),
           # noeviction (лічильники бюджету AI не можна тихо витісняти), AOF — рестарт не скидає денний $.
           command:
@@ -275,7 +275,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: redis
-          image: redis:8-alpine
+          image: redis:8.12.0-alpine
           command:
             - sh
             - -c
@@ -362,7 +362,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: rabbitmq
-          image: rabbitmq:4-alpine
+          image: rabbitmq:4.4.1-alpine
           ports:
             - name: amqp
               containerPort: 5672

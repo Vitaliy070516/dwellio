@@ -1039,7 +1039,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Redis memory vs maxmemory (noeviction)",
+      "title": "Redis memory vs maxmemory (state: noeviction · cache: allkeys-lru)",
       "id": 20,
       "datasource": {
         "type": "prometheus",
@@ -1059,7 +1059,7 @@
             "uid": "prometheus"
           },
           "expr": "redis_memory_used_bytes",
-          "legendFormat": "used",
+          "legendFormat": "{{role}} used",
           "refId": "A"
         },
         {
@@ -1068,15 +1068,45 @@
             "uid": "prometheus"
           },
           "expr": "redis_memory_max_bytes",
-          "legendFormat": "maxmemory",
+          "legendFormat": "{{role}} maxmemory",
           "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "rate(redis_evicted_keys_total{role=\"cache\"}[5m])",
+          "legendFormat": "cache evictions/s",
+          "refId": "C"
         }
       ],
       "fieldConfig": {
         "defaults": {
           "unit": "bytes"
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "C"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "ops"
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "custom.axisLabel",
+                "value": "evictions/s"
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "legend": {

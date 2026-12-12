@@ -113,14 +113,32 @@ groups:
       # 5xx-алерт з порогом (було: > 5% за 5 хв) замінено на День 27 burn-rate алертами SLO — rules/slo.yml.
 
       # noeviction: досягли maxmemory → Redis відмовляє в записі → лічильники бюджету й rate limit падають.
-      # Експортер дивиться лише на Redis «стану»: redis-cache (allkeys-lru) на 100% — норма, він просто витісняє.
+      # Лише Redis «стану»: redis-cache (allkeys-lru) на 100% — норма, він просто витісняє (ADR-008).
       - alert: DwellioRedisMemoryHigh
-        expr: redis_memory_used_bytes / (redis_memory_max_bytes > 0) > 0.8
+        expr: redis_memory_used_bytes{role="state"} / (redis_memory_max_bytes{role="state"} > 0) > 0.8
         for: 5m
         labels:
           severity: warning
         annotations:
           summary: 'Redis uses {{ $value | humanizePercentage }} of maxmemory (noeviction: writes fail at 100%)'
+
+      # Експортер живий (up = 1), а Redis — ні: redis_up = 0. Стан → бюджет AI, rate limit і запобіжник
+      # без сховища — critical; кеш → пошук працює, але кожен запит знову платить за LLM і ембединг.
+      - alert: DwellioRedisStateDown
+        expr: redis_up{role="state"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'Redis "state" is down: AI budgets, rate limits and circuit breakers cannot work'
+
+      - alert: DwellioRedisCacheDown
+        expr: redis_up{role="cache"} == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Redis search cache is down: every search pays for LLM parsing and query embedding again'
 
       - alert: DwellioPostgresConnectionsHigh
         expr: sum(pg_stat_activity_count) / scalar(pg_settings_max_connections) > 0.8

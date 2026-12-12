@@ -18,11 +18,15 @@ default:
     - cp .env.example .env && php artisan key:generate
 
 # Postgres + pgvector для job-ів, яким потрібна БД (openapi, pest). Прихований job — шаблон для `extends`.
+# Redis — для тестів Lua-лічильника запобіжника (CircuitBreakerRedisTest); без нього вони skip.
 .pgsql:
   services:
     - name: pgvector/pgvector:1.0.0-pg18-trixie
       alias: pgsql
+    - name: redis:8.12.0-alpine
+      alias: redis
   variables:
+    REDIS_HOST: redis
     POSTGRES_DB: testing
     POSTGRES_USER: sail
     POSTGRES_PASSWORD: password

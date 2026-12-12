@@ -727,7 +727,7 @@ dwellio/
 - `random_page_cost` — налаштування сервера: у керованій базі (RDS) — параметр-група, не `-c`.
 - Bulkhead — на `hostname`: у Compose це id контейнера, у k8s — ім'я пода; два процеси з однаковим hostname ділять слоти.
 - Стан запобіжника на рівні цілі, а не провайдера: якщо ембединги й LLM в одного провайдера, вони відкриваються незалежно (кожен після своїх 5 збоїв).
-- Кеш пошуку не має свого експортера: `evicted_keys` і hit rate видно лише через `make search-stats` / `INFO`.
+- ~~Кеш пошуку не має свого експортера~~ — закрито на Дні 28: multi-target `redis_exporter` з `role="cache"` (пам'ять, `evicted_keys`); hit rate — `dwellio_search_cache_lookups_today` з Дня 19.
 
 **День 25 — `[review]` + `[qa]` фінальний прохід**
 - Architecture tests меж модулів (`Search` не імпортує `Generation`, LLM лише в `AI`), пам'ять Reverb і воркерів у довгому прогоні, дублікати в черзі.
@@ -760,7 +760,7 @@ dwellio/
 
 *Known issues Дня 25:*
 - **Soak Reverb — на публічних каналах:** приватні канали додають `POST /broadcasting/auth` у php-fpm (той самий пул, що й API) — під хвилею підключень це навантаження на web, а не на Reverb; не міряли.
-- **Лічильник збоїв запобіжника** (`add` + `INCR`) не атомарний: див. `[review]` вище. Атомарний варіант — Lua `INCR` + `EXPIRE NX` напряму в Redis, повз Cache Repository.
+- ~~**Лічильник збоїв запобіжника** (`add` + `INCR`) не атомарний~~ — закрито на Дні 28: Lua `INCR` + `EXPIRE` одним скриптом.
 - **M3 не бачить читання секретів** (`ssm:GetParameter` — read-подія, у EventBridge без trail не потрапляє). Ловимо кроки *до* читання.
 
 **День 26 — живий AWS (плаваючий: щойно акаунт відкрито)**
@@ -810,9 +810,24 @@ dwellio/
 *Не перевірено:* SLO-алерти на справжньому інциденті (лише promtool і живі нульові ряди); `terraform destroy` — переїхав у День 26 (без живого `apply` згортати нічого); 5-хвилинне демо не записано на відео; SLO генерації (Loki) — лише дашборд, без алертів.
 
 *Known issues Дня 27:*
-- **RabbitMQ Compose-стеків без навантаження давав сплески 1.3–1.7 ядра** (4 з 14 замірів), поки CPU вузла був зайнятий k6; після тесту — 0.3–1%. Найімовірніше, busy-wait планувальників Erlang під конкуренцією за CPU; причину не перевіряли. На `t3.small` з CPU-кредитами це їх палить. Кандидат: `+sbwt none +sbwtdcpu none +sbwtdio none` у `RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS`; перевірити на Дні 26 через `docker stats`.
+- ~~**RabbitMQ Compose-стеків без навантаження давав сплески 1.3–1.7 ядра**~~ — закрито на Дні 28: причина не в планувальниках Erlang, а в healthcheck `rabbitmq-diagnostics` кожні 10 с (окрема Erlang VM на кожен виклик).
 - **Стелю міряно на ноутбуці, де в піках зайняті майже всі 8 vCPU** — Postgres найбільший споживач, але на окремому вузлі БД стеля була б вищою.
 - Retention 72 год → 30-денного вікна SLO немає; алерти без доставки (Alertmanager); зовнішнього probe немає — `docs/sre.md`, розділ 4.
+
+**День 28 — доведення за $0 (2026-12-12)**
+
+Рішення власника: доводимо лише безкоштовними кроками; живий Claude / Voyage, повторний прод і відео — у [`roadmap.md`](roadmap.md), «Відкладено».
+
+*Зроблено:*
+- **Атомарний лічильник запобіжника** (known issue Дня 25): `add` + `INCR` → один Lua-скрипт `INCR` + `EXPIRE`, якщо TTL = −1 (заодно «лікує» ключ без TTL, який могла лишити стара гонка). Ключ — як у `RedisStore::lock()`: префікс сховища в PHP, префікс з'єднання phpredis додає сам. Фіксоване вікно (TTL не продовжується). 4 тести на справжньому Redis (`CircuitBreakerRedisTest`, skip без Redis); Redis-сервіс додано в GitHub Actions і GitLab CI.
+- **Redis кешу пошуку в Prometheus** (known issue Дня 24): `redis_exporter` у multi-target режимі (`/scrape?target=…`) — один процес на 32 МБ, ряди з `role="state"` / `role="cache"`. `DwellioRedisMemoryHigh` — лише для стану; нові `DwellioRedisStateDown` (critical) і `DwellioRedisCacheDown` (warning) на `redis_up`: раніше падіння самого Redis не ловилось ніяк — `up` показує лише експортер. Тести promtool; наживо на локальному прод-стеку: обидві цілі з паролем, `docker stop redis-cache` → `redis_up{role="cache"} = 0` при `up = 1`. Панель Grafana: серії за роллю + витіснення/с на правій осі.
+- **RabbitMQ у простої** (known issue Дня 27): бенчмарк чистого `rabbitmq:4-alpine` (`--cpus 2`, cgroup `usage_usec`, 90 с × 2 раунди): з `+sbwt none +sbwtdcpu none +sbwtdio none` і без — однаково 0.3–0.9% ядра, у тиші й під конкуренцією. Гіпотезу busy-wait відкинуто, прапорці не додано. Справжня причина: healthcheck `rabbitmq-diagnostics -q ping` кожні 10 с — кожен виклик CLI піднімає окрему Erlang VM (`rabbitmqctl` — ≈ 9.8 с CPU), і вона рахується в cgroup контейнера, тож `top` всередині показує брокер на 0%. Dev-брокер без жодного з'єднання: **47% ядра → 1.3%** після `nc -z 127.0.0.1 5672`. Та сама знахідка була в k8s на Дні 22, але до Compose не дійшла. На `t3.small` це пояснює сплески 15–30% і ≈ 13% CPU простою (День 26).
+- **Точні теги сховищ даних** (урок Дня 26 про pgvector): `rabbitmq:4.4.1-alpine` / `4.4.1-management-alpine`, `redis:8.12.0-alpine` у compose, k8s і обох CI. Dev-Redis був на `redis:alpine` (8.8.1), прод — на `8-alpine` (8.12.0): ще один непомічений дрейф.
+- Шпаргалка: історія «живий прогін знайшов те, чого не ловить CI»; README і ранбук observability — нові алерти.
+
+*Перевірено:* `make check` — Pint, PHPStan max, OpenAPI, Pest 519, Vitest 45; `make obs-check` — 37 правил, тести зелені; `actionlint`; локальний прод-стек з усіма змінами піднявся (`--wait`, новий healthcheck RabbitMQ), експортер бачить обидва Redis.
+
+*Не перевірено:* `DwellioRedisCacheDown` до `firing` наживо (лише promtool: `for: 5m`); healthcheck RabbitMQ на `t3.small` (прод згорнуто) — очікуваний простій CPU нижче ≈ 13%; `make k8s-validate` після зміни тегів (лише рядки образів); Ollama зафіксовано на `ollama/ollama:0.40.18` (версія, на якій знято всі цифри якості пошуку).
 
 ## 5. Відкриті питання (ADR)
  

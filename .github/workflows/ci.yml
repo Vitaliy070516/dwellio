@@ -31,8 +31,16 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U sail -d testing"
           --health-interval 5s --health-timeout 5s --health-retries 10
+      # Redis — для тестів Lua-лічильника запобіжника (CircuitBreakerRedisTest); без нього вони skip.
+      redis:
+        image: redis:8.12.0-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 10
 
     env:
+      REDIS_HOST: 127.0.0.1
       DB_CONNECTION: pgsql
       DB_HOST: 127.0.0.1
       DB_PORT: 5432

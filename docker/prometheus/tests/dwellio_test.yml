@@ -126,15 +126,54 @@ tests:
 
   - interval: 1m
     input_series:
-      - series: 'up{job="redis", instance="redis-exporter:9121"}'
+      - series: 'up{job="redis", instance="redis", role="state"}'
         values: '1 0x5'
     alert_rule_test:
       - eval_time: 4m
         alertname: DwellioScrapeTargetDown
         exp_alerts:
-          - exp_labels: { severity: warning, job: redis, instance: 'redis-exporter:9121' }
+          - exp_labels: { severity: warning, job: redis, instance: redis, role: state }
             exp_annotations:
-              summary: 'Prometheus cannot scrape redis (redis-exporter:9121)'
+              summary: 'Prometheus cannot scrape redis (redis)'
+
+  # Multi-target Redis (День 28): експортер живий, Redis стану впав → critical; кеш → warning пізніше.
+  # Пам'ять: кеш на 100% (allkeys-lru) — тиша; стан > 80% — алерт.
+  - interval: 1m
+    input_series:
+      - series: 'redis_up{job="redis", instance="redis", role="state"}'
+        values: '1 0x5'
+      - series: 'redis_up{job="redis", instance="redis-cache", role="cache"}'
+        values: '1 0x7'
+      - series: 'redis_memory_used_bytes{job="redis", instance="redis-cache", role="cache"}'
+        values: '50000000x10'
+      - series: 'redis_memory_max_bytes{job="redis", instance="redis-cache", role="cache"}'
+        values: '50331648x10'
+      - series: 'redis_memory_used_bytes{job="redis", instance="redis", role="state"}'
+        values: '45000000x10'
+      - series: 'redis_memory_max_bytes{job="redis", instance="redis", role="state"}'
+        values: '50331648x10'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: DwellioRedisStateDown
+        exp_alerts:
+          - exp_labels: { severity: critical, job: redis, instance: redis, role: state }
+            exp_annotations:
+              summary: 'Redis "state" is down: AI budgets, rate limits and circuit breakers cannot work'
+      - eval_time: 3m
+        alertname: DwellioRedisCacheDown
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: DwellioRedisCacheDown
+        exp_alerts:
+          - exp_labels: { severity: warning, job: redis, instance: redis-cache, role: cache }
+            exp_annotations:
+              summary: 'Redis search cache is down: every search pays for LLM parsing and query embedding again'
+      - eval_time: 7m
+        alertname: DwellioRedisMemoryHigh
+        exp_alerts:
+          - exp_labels: { severity: warning, job: redis, instance: redis, role: state }
+            exp_annotations:
+              summary: 'Redis uses 89.41% of maxmemory (noeviction: writes fail at 100%)'
 
   # Бекап: невдалий запуск → критичний алерт одразу; успіх його гасить.
   - interval: 1m
