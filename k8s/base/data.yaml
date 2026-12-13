@@ -47,12 +47,18 @@ spec:
       automountServiceAccountToken: false
       # Postgres на SIGTERM робить «smart shutdown» з checkpoint — даємо час, щоб наступний старт не був recovery.
       terminationGracePeriodSeconds: 60
+      # PSA restricted (День 28): одразу uid 999 (postgres в образі) замість root + su-exec в entrypoint —
+      # entrypoint без root просто пропускає chown. fsGroup з OnRootMismatch: kubelet міняє права лише кореня
+      # тому і лише раз (порожній том), а PGDATA — підкаталог, який initdb створює з 0700: рекурсивного
+      # chmod g+rwX, через який Postgres не стартував би (PGDATA ширший за 0750), немає.
       securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        fsGroupChangePolicy: OnRootMismatch
         seccompProfile:
           type: RuntimeDefault
-        # Entrypoint образу стартує від root, виставляє власника PGDATA на томі і сам перемикається
-        # на postgres (uid 999) — тому без runAsNonRoot. І свідомо без fsGroup: kubelet робив би
-        # chmod g+rwX на томі, а Postgres відмовляється стартувати з PGDATA, ширшим за 0750.
       containers:
         - name: postgres
           image: pgvector/pgvector:1.0.0-pg18-trixie
@@ -109,6 +115,8 @@ spec:
             failureThreshold: 4
           securityContext:
             allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql
@@ -166,7 +174,13 @@ spec:
         dwellio.io/data: "true"
     spec:
       automountServiceAccountToken: false
+      # uid 999 / gid 1000 — користувач redis в образі (PSA restricted, День 28).
       securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -178,7 +192,7 @@ spec:
             - sh
             - -c
             - >-
-              umask 077 && printf 'requirepass %s\n' "$REDIS_PASSWORD" > /run/redis/redis.conf && chown redis /run/redis/redis.conf &&
+              umask 077 && printf 'requirepass %s\n' "$REDIS_PASSWORD" > /run/redis/redis.conf &&
               exec env -u REDIS_PASSWORD docker-entrypoint.sh redis-server /run/redis/redis.conf
               --maxmemory 96mb --maxmemory-policy noeviction --appendonly yes --appendfsync everysec
           ports:
@@ -212,6 +226,8 @@ spec:
             periodSeconds: 15
           securityContext:
             allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
           volumeMounts:
             - name: data
               mountPath: /data
@@ -271,6 +287,9 @@ spec:
     spec:
       automountServiceAccountToken: false
       securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -280,7 +299,7 @@ spec:
             - sh
             - -c
             - >-
-              umask 077 && printf 'requirepass %s\n' "$REDIS_PASSWORD" > /run/redis/redis.conf && chown redis /run/redis/redis.conf &&
+              umask 077 && printf 'requirepass %s\n' "$REDIS_PASSWORD" > /run/redis/redis.conf &&
               exec env -u REDIS_PASSWORD docker-entrypoint.sh redis-server /run/redis/redis.conf
               --maxmemory 48mb --maxmemory-policy allkeys-lru --save '' --appendonly no
           ports:
@@ -314,6 +333,8 @@ spec:
             periodSeconds: 15
           securityContext:
             allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
           volumeMounts:
             - name: run
               mountPath: /run/redis
@@ -357,7 +378,14 @@ spec:
     spec:
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 60
+      # uid 100 / gid 101 — користувач rabbitmq в образі (PSA restricted, День 28); .erlang.cookie
+      # брокер створює сам у HOME=/var/lib/rabbitmq (том), конфіги змонтовано read-only.
       securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 101
+        fsGroup: 101
+        fsGroupChangePolicy: OnRootMismatch
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -406,6 +434,8 @@ spec:
             failureThreshold: 3
           securityContext:
             allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
           volumeMounts:
             - name: data
               mountPath: /var/lib/rabbitmq

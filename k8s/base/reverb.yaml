@@ -42,6 +42,13 @@ spec:
                 name: dwellio-config
             - secretRef:
                 name: dwellio-secrets
+          # Pub/sub Reverb ходить у Redis через ReactPHP, а його DNS-резолвер не застосовує `search` з
+          # resolv.conf: голе `redis` → SERVFAIL, 60 с реконектів, і Reverb тихо виходить з кодом 0 (знахідка
+          # Дня 28: перезапуск кожні ~3 хв, а WebSocket-події з воркерів до браузера не доходили). phpredis
+          # (getaddrinfo) search застосовує, тож решті подів вистачає `redis`. env перекриває envFrom.
+          env:
+            - name: REDIS_HOST
+              value: redis.dwellio.svc.cluster.local
           resources:
             requests:
               cpu: 50m
