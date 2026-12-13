@@ -17,6 +17,13 @@ use Throwable;
  */
 final class FakeTextStreamClient implements TextStreamClient
 {
+    /**
+     * @param  int  $chunkDelayMs  пауза перед кожним фрагментом (AI_FAKE_STREAM_CHUNK_DELAY_MS): без неї вся
+     *                             «генерація» вкладається в мілісекунди — браузер бачить готовий текст замість
+     *                             стріму, а smoke не встигає підписатися на канал до `ad.completed`
+     */
+    public function __construct(private readonly int $chunkDelayMs = 0) {}
+
     public const string MODEL = 'fake-stream';
 
     public const string DEFAULT_TEXT = "Затишна квартира біля метро\n\n"
@@ -82,6 +89,10 @@ final class FakeTextStreamClient implements TextStreamClient
 
         foreach ($scenario['chunks'] as $chunk) {
             $outputTokens++;
+
+            if ($this->chunkDelayMs > 0) {
+                usleep($this->chunkDelayMs * 1000);
+            }
 
             yield $chunk;
         }

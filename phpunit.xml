@@ -36,6 +36,9 @@
              замовчуванням (array), інакше тести писали б у живий redis-cache. -->
         <env name="SEARCH_CACHE_STORE" value="" force="true"/>
         <server name="SEARCH_CACHE_STORE" value="" force="true"/>
+        <!-- Fake-стрім генерації в тестах без пауз між фрагментами (у config — 80 мс для smoke і демо). -->
+        <env name="AI_FAKE_STREAM_CHUNK_DELAY_MS" value="0" force="true"/>
+        <server name="AI_FAKE_STREAM_CHUNK_DELAY_MS" value="0" force="true"/>
         <env name="LOG_CHANNEL" value="null"/>
         <env name="APP_MAINTENANCE_DRIVER" value="file"/>
         <env name="BCRYPT_ROUNDS" value="4"/>

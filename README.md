@@ -276,7 +276,7 @@ make check
 make tf-validate
 ```
 
-- **Прод-образ і стек** ([`Dockerfile`](Dockerfile), [`compose.prod.yaml`](compose.prod.yaml)): multi-stage збірка (296 МБ проти 3.2 ГБ dev-образу), один образ `app` для php-fpm, Reverb і воркерів, `web` — Caddy з автоматичним TLS. PostgreSQL / Redis / RabbitMQ — у мережі `internal` без портів і виходу в інтернет, з паролями; ліміти пам'яті під `t3.small`. Перевірка ззовні — `scripts/smoke.sh` (TLS, WebSocket 101, генерація до `completed`). Деплой — [ранбук першого деплою](docs/runbooks/first-deploy.md).
+- **Прод-образ і стек** ([`Dockerfile`](Dockerfile), [`compose.prod.yaml`](compose.prod.yaml)): multi-stage збірка (296 МБ проти 3.2 ГБ dev-образу), один образ `app` для php-fpm, Reverb і воркерів, `web` — Caddy з автоматичним TLS. PostgreSQL / Redis / RabbitMQ — у мережі `internal` без портів і виходу в інтернет, з паролями; ліміти пам'яті під `t3.small`. Перевірка ззовні — `scripts/smoke.sh` (TLS, WebSocket 101, генерація до `completed` і доставка її подій у підписаний приватний канал — [`smoke-ws.py`](scripts/smoke-ws.py)). Деплой — [ранбук першого деплою](docs/runbooks/first-deploy.md).
 
 ```bash
 make prod-build prod-up prod-migrate prod-seed prod-smoke

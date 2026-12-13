@@ -4,8 +4,8 @@
 #   scripts/smoke.sh https://localhost:8443          (локальний прод-стек; самопідписаний сертифікат → -k)
 #
 # Перевіряє весь ланцюжок: TLS → Caddy → php-fpm → PostgreSQL/Redis, Caddy → Reverb (WebSocket 101),
-# API → RabbitMQ → воркер → LLM → статус `completed`. Залежності — лише bash, curl, grep, sed
-# (є на Amazon Linux 2023 і в CI). Код виходу ≠ 0 на першій помилці — придатно для CD (День 17).
+# API → RabbitMQ → воркер → LLM → статус `completed`, події воркера → Reverb → WebSocket (smoke-ws.py).
+# Залежності — bash, curl, grep, sed, python3 (stdlib; є на Amazon Linux 2023 і в CI). Код виходу ≠ 0 на першій помилці — придатно для CD (День 17).
 set -euo pipefail
 
 BASE="${1:?usage: smoke.sh <base-url>}"
@@ -72,22 +72,43 @@ ws_status=$("${CURL[@]}" --http1.1 --max-time 5 -o /dev/null -w '%{http_code}' \
 [ "$ws_status" = 101 ] || fail "WebSocket /app/<key>: очікували 101, отримали $ws_status"
 pass "WebSocket wss://…/app/<key> → 101"
 
-# 7. Генерація: API → RabbitMQ → воркер → LLM → БД. Чекаємо `completed`.
-created=$("${CURL[@]}" -X POST -H 'Content-Type: application/json' -H 'Accept: application/json' \
-    -d '{"platform":"olx"}' -w '\n%{http_code}' "$BASE/api/listings/$listing_id/ads")
-code=$(tail -1 <<<"$created")
-body=$(sed '$d' <<<"$created")
-if [ "$code" = 409 ]; then
-    pass "генерація для #$listing_id уже йде (409) — пропускаю очікування"
-    echo "OK"; exit 0
+# 7. Генерація: API → RabbitMQ → воркер → LLM → БД, і події воркера → Reverb → Redis pub/sub → WebSocket.
+# З python3 (є на AL2023 і в CI) — як браузер: підписка на приватний канал і очікування ad.chunk / ad.completed
+# (День 28: рукостискання 101 вище було зеленим, коли Reverb у k8s не бачив Redis і події не доходили).
+# Без python3 — лише статус через API.
+if command -v python3 >/dev/null; then
+    ws_out=$(python3 "$(dirname "$0")/smoke-ws.py" "$BASE" "$listing_id" "$key" "$GEN_TIMEOUT") && ws_rc=0 || ws_rc=$?
+    kv() { sed -n "s/^$1=//p" <<<"$ws_out" | tail -1; }
+    code=$(kv code)
+    if [ "$ws_rc" = 2 ]; then
+        pass "генерація для #$listing_id уже йде (409) — пропускаю очікування"
+        echo "OK"; exit 0
+    fi
+    [ "$ws_rc" = 3 ] && fail "POST ads: 429 — ліміт генерацій на IP (DEMO_MODE: 2/хв), повторіть за хвилину"
+    ad_id=$(kv ad_id)
+    token=$(kv token)
+    [ -n "$ad_id" ] || fail "генерація з WebSocket-підпискою: $(kv error)"
+    pass "POST /api/listings/$listing_id/ads → 202 (ad #$ad_id)"
+    [ "$ws_rc" = 0 ] || fail "події WebSocket: немає ad.completed ($(kv error); subscribed=$(kv subscribed) started=$(kv started) chunks=$(kv chunks) failed=$(kv failed))"
+    pass "WebSocket: private-канал підписано, події ad.started=$(kv started) ad.chunk=$(kv chunks) ad.completed"
+else
+    created=$("${CURL[@]}" -X POST -H 'Content-Type: application/json' -H 'Accept: application/json' \
+        -d '{"platform":"olx"}' -w '\n%{http_code}' "$BASE/api/listings/$listing_id/ads")
+    code=$(tail -1 <<<"$created")
+    body=$(sed '$d' <<<"$created")
+    if [ "$code" = 409 ]; then
+        pass "генерація для #$listing_id уже йде (409) — пропускаю очікування"
+        echo "OK"; exit 0
+    fi
+    [ "$code" = 429 ] && fail "POST ads: 429 — ліміт генерацій на IP (DEMO_MODE: 2/хв), повторіть за хвилину"
+    [ "$code" = 202 ] || fail "POST ads: очікували 202, отримали $code: $body"
+    # id оголошення — UUIDv7 (рядок), на відміну від числового id квартири.
+    ad_id=$(grep -oE '"id":"[0-9a-f-]+"' <<<"$body" | head -1 | cut -d'"' -f4 || true)
+    [ -n "$ad_id" ] || fail "POST ads: у відповіді немає id: $body"
+    token=$(grep -oE '"access_token":"[^"]+"' <<<"$body" | cut -d'"' -f4)
+    pass "POST /api/listings/$listing_id/ads → 202 (ad #$ad_id)"
+    echo "  (без python3: доставку подій WebSocket не перевірено)"
 fi
-[ "$code" = 429 ] && fail "POST ads: 429 — ліміт генерацій на IP (DEMO_MODE: 2/хв), повторіть за хвилину"
-[ "$code" = 202 ] || fail "POST ads: очікували 202, отримали $code: $body"
-# id оголошення — UUIDv7 (рядок), на відміну від числового id квартири.
-ad_id=$(grep -oE '"id":"[0-9a-f-]+"' <<<"$body" | head -1 | cut -d'"' -f4 || true)
-[ -n "$ad_id" ] || fail "POST ads: у відповіді немає id: $body"
-token=$(grep -oE '"access_token":"[^"]+"' <<<"$body" | cut -d'"' -f4)
-pass "POST /api/listings/$listing_id/ads → 202 (ad #$ad_id)"
 
 deadline=$((SECONDS + GEN_TIMEOUT))
 while :; do

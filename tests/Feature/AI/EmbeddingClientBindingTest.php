@@ -82,3 +82,14 @@ it('defaults to the real driver in config, so production never silently runs on 
         ->toContain("env('AI_EMBEDDING_DRIVER', 'laravel-ai')")
         ->and(config('dwellio.ai.embeddings.dimensions'))->toBe(1024);
 });
+
+it('streams the container fake without chunk pauses in tests, but with them by default for smoke and demo', function (): void {
+    $started = hrtime(true);
+    foreach (app(FakeTextStreamClient::class)->stream('instr', 'квартира', 100) as $_) {
+        // лише вичитати стрім
+    }
+
+    expect(config()->integer('dwellio.ai.fake_stream_chunk_delay_ms'))->toBe(0)
+        ->and((hrtime(true) - $started) / 1e6)->toBeLessThan(50.0)
+        ->and(file_get_contents(base_path('config/dwellio.php')))->toContain("env('AI_FAKE_STREAM_CHUNK_DELAY_MS', 80)");
+});

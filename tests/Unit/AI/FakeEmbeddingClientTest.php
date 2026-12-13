@@ -89,3 +89,13 @@ it('keeps a bounded call history in long-lived processes', function (): void {
         ->and($llm->callCount())->toBe($runs)
         ->and($stream->calls())->toHaveCount(FakeTextStreamClient::HISTORY_LIMIT);
 });
+
+it('pauses before every streamed chunk when a chunk delay is configured', function (): void {
+    $client = (new FakeTextStreamClient(chunkDelayMs: 20))->pushResponse(['раз', 'два', 'три']);
+
+    $started = hrtime(true);
+    $chunks = iterator_to_array($client->stream('instr', 'квартира', 100), preserve_keys: false);
+
+    expect($chunks)->toBe(['раз', 'два', 'три'])
+        ->and((hrtime(true) - $started) / 1e6)->toBeGreaterThanOrEqual(60.0);
+});

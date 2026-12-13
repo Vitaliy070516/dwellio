@@ -30,7 +30,7 @@ make prod-build prod-up prod-migrate prod-seed
 make prod-smoke
 ```
 
-- [ ] `prod-smoke` закінчився `OK` (TLS, заголовки, статика, `/apps/*` закрито, пошук, WebSocket 101, генерація `completed`).
+- [ ] `prod-smoke` закінчився `OK` (TLS, заголовки, статика, `/apps/*` закрито, пошук, WebSocket 101, генерація `completed`, події `ad.chunk` / `ad.completed` у приватному каналі).
 - [ ] `make prod-stats` — жоден контейнер не впирається в ліміт.
 - [ ] `make prod-down` після перевірки (томи лишаються).
 
