@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Modules\Search;
 
+use App\Modules\AI\Contracts\LlmWarmUp;
+use App\Modules\Search\Actions\ParseSearchQuery;
 use App\Modules\Search\Metrics\SearchCacheMetrics;
 use App\Shared\Demo\DemoMode;
 use App\Shared\Observability\MetricsCollector;
@@ -17,6 +19,7 @@ final class SearchServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->app->tag([SearchCacheMetrics::class], MetricsCollector::TAG);
+        $this->app->tag([ParseSearchQuery::class], LlmWarmUp::TAG);
     }
 
     public function boot(): void

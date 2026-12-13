@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace App\Modules\Search\Actions;
 
+use App\Modules\AI\Contracts\LlmWarmUp;
 use App\Modules\AI\Contracts\StructuredOutputClient;
+use App\Modules\AI\DTO\StructuredOutput;
 use App\Modules\AI\Exceptions\StructuredOutputFailedException;
 use App\Modules\AI\Exceptions\TokenBudgetExceededException;
 use App\Modules\Listings\Enums\District;
@@ -28,7 +30,7 @@ use Illuminate\Validation\Rule;
  * Вихід LLM — недовірений ввід: валідуємо його як будь-який request. Будь-який збій
  * (провайдер, таймаут, JSON не за схемою) НЕ ламає пошук: повертаємо весь запит як текст без фільтрів.
  */
-final readonly class ParseSearchQuery
+final readonly class ParseSearchQuery implements LlmWarmUp
 {
     private const int CACHE_TTL_SECONDS = 3600;
 
@@ -65,7 +67,7 @@ final readonly class ParseSearchQuery
         }
 
         try {
-            $raw = $this->llm->generate(self::instructions(), $query, static fn (JsonSchema $schema): array => self::schema($schema))->data;
+            $raw = $this->generate($query)->data;
         } catch (StructuredOutputFailedException|TokenBudgetExceededException $e) {
             // Вичерпаний бюджет — та сама деградація, що й падіння провайдера: пошук працює без LLM.
             // Різниця лише в причині, яку бачить клієнт.
@@ -107,6 +109,25 @@ final readonly class ParseSearchQuery
         $this->cache->putParsed($cacheKey, $valid, self::CACHE_TTL_SECONDS);
 
         return $this->fromValidated($valid, $query);
+    }
+
+    public function warmUpLabel(): string
+    {
+        return 'query parsing LLM';
+    }
+
+    /**
+     * Повз кеш розборів і без fallback-у: мета — щоб провайдер справді обробив наш промпт (~1000 токенів).
+     * Ollama тримає цей префікс у prompt cache, і перший живий запит платить лише за свій текст.
+     */
+    public function warmUp(): void
+    {
+        $this->generate('тиха квартира біля метро');
+    }
+
+    private function generate(string $query): StructuredOutput
+    {
+        return $this->llm->generate(self::instructions(), $query, static fn (JsonSchema $schema): array => self::schema($schema));
     }
 
     /**

@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Modules\AI\Exceptions\EmbeddingFailedException;
+use App\Modules\AI\Exceptions\StructuredOutputFailedException;
 use Illuminate\Support\Facades\Http;
 
 it('demo:check fails outside a prepared demo and names what is wrong', function (): void {
@@ -49,5 +50,22 @@ it('ai:warmup reports a provider failure without crashing and still warms the ot
     $this->artisan('ai:warmup')
         ->expectsOutputToContain('embeddings: failed')
         ->expectsOutputToContain('query parsing LLM: warm')
+        ->assertFailed();
+});
+
+it('ai:warmup sends the real search prompt every time, bypassing the parsed-query cache', function (): void {
+    $this->artisan('ai:warmup')->assertSuccessful();
+    $this->artisan('ai:warmup')->assertSuccessful();
+
+    // 'ping' замість промпту пошуку не прогріває prompt cache: перший живий запит платив би за ~1000 токенів.
+    expect(fakeLlm()->prompts())->toBe(['тиха квартира біля метро', 'тиха квартира біля метро']);
+});
+
+it('ai:warmup reports an LLM failure instead of hiding it behind the search fallback', function (): void {
+    fakeLlm()->failNextWith(new StructuredOutputFailedException('ollama is cold'));
+
+    $this->artisan('ai:warmup')
+        ->expectsOutputToContain('query parsing LLM: failed')
+        ->expectsOutputToContain('embeddings: warm')
         ->assertFailed();
 });

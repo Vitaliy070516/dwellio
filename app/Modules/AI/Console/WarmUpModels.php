@@ -5,15 +5,17 @@ declare(strict_types=1);
 namespace App\Modules\AI\Console;
 
 use App\Modules\AI\Contracts\EmbeddingClient;
-use App\Modules\AI\Contracts\StructuredOutputClient;
+use App\Modules\AI\Contracts\LlmWarmUp;
 use Closure;
 use Illuminate\Console\Command;
-use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Throwable;
 
 /**
- * Прогрів моделей перед демо: перший запит до Ollama вантажить модель у пам'ять (~25 с для bge-m3,
- * секунди для qwen), і цей час інакше дістається першому гостю, а `GET /api/search` деградує.
+ * Прогрів моделей після старту Ollama (make up-ollama, up-all, demo-up): перший запит вантажить модель
+ * у пам'ять (десятки секунд), і цей час інакше дістається першому гостю, а `GET /api/search` деградує.
+ *
+ * LLM гріємо справжнім промптом модуля (LlmWarmUp), а не «ping»: обробка ~1000 токенів промпту на CPU —
+ * ще 30+ с, які інакше припали б на перший пошук.
  *
  * Йде через ті самі контракти, що й застосунок (з обліком токенів): прогрів платного провайдера
  * коштує копійки й чесно потрапляє в `ai:usage`. Збій не фатальний — пошук має fallback-и.
@@ -22,10 +24,10 @@ final class WarmUpModels extends Command
 {
     protected $signature = 'ai:warmup';
 
-    protected $description = 'Load the embedding and LLM models into memory before a demo (first-request latency)';
+    protected $description = 'Load the embedding and LLM models into memory (first-request latency)';
 
-    /** Холодне завантаження моделі в Ollama — десятки секунд; гарячий таймаут розбору запиту (10 с) тут не підходить. */
-    private const int WARMUP_TIMEOUT_SECONDS = 180;
+    /** Холодна модель + обробка промпту в Ollama — до 2 хв, на завантаженій машині й більше; гарячий таймаут розбору запиту (10 с) тут не підходить. */
+    private const int WARMUP_TIMEOUT_SECONDS = 300;
 
     public function handle(): int
     {
@@ -35,14 +37,16 @@ final class WarmUpModels extends Command
             config([$key => max(config()->integer($key), self::WARMUP_TIMEOUT_SECONDS)]);
         }
         $embeddings = $this->laravel->make(EmbeddingClient::class);
-        $llm = $this->laravel->make(StructuredOutputClient::class);
 
-        $ok = $this->step('embeddings', static fn () => $embeddings->embed('тиха квартира біля метро'));
-        $ok = $this->step('query parsing LLM', static fn () => $llm->generate(
-            'Reply with JSON.',
-            'ping',
-            static fn (JsonSchema $schema): array => ['ok' => $schema->boolean()],
-        )) && $ok;
+        $ok = true;
+        /** @var LlmWarmUp $warmUp */
+        foreach ($this->laravel->tagged(LlmWarmUp::TAG) as $warmUp) {
+            $ok = $this->step($warmUp->warmUpLabel(), $warmUp->warmUp(...)) && $ok;
+        }
+
+        // Ембединги — останніми: завантаження більшої LLM відтісняє bge-m3 з RAM, і наступний ембединг
+        // не вкладається в 3 с гарячого шляху (query_embedding_timeout).
+        $ok = $this->step('embeddings', static fn () => $embeddings->embed('тиха квартира біля метро')) && $ok;
 
         return $ok ? self::SUCCESS : self::FAILURE;
     }

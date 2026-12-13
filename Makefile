@@ -2,7 +2,7 @@
 SAIL := ./vendor/bin/sail
 
 .DEFAULT_GOAL := help
-.PHONY: help up up-ollama up-obs up-workers up-all down test stan pint pint-check artisan shell composer check test-js queue-setup worker worker-generation workers-restart reverb-logs build reindex ai-usage search-eval search-bench search-stats openapi openapi-check demo-up demo-url demo-check demo-down tf-fmt tf-validate aws-login aws-whoami tf-bootstrap-plan tf-bootstrap-apply tf-init tf-plan tf-apply tf-destroy prod-build prod-up prod-migrate prod-seed prod-down prod-ps prod-logs prod-stats prod-smoke prod-push prod-backup restore-drill prod-restore backup-list backup-pull restore-drill-s3 obs-check secrets-test k8s-cluster k8s-secrets k8s-images k8s-deploy k8s-seed k8s-smoke k8s-status k8s-validate k8s-load-up k8s-load-down load-search load-crud load-generation load-hpa k8s-stop k8s-delete
+.PHONY: help up up-ollama up-obs up-workers up-all ai-warmup down test stan pint pint-check artisan shell composer check test-js queue-setup worker worker-generation workers-restart reverb-logs build reindex ai-usage search-eval search-bench search-stats openapi openapi-check demo-up demo-url demo-check demo-down tf-fmt tf-validate aws-login aws-whoami tf-bootstrap-plan tf-bootstrap-apply tf-init tf-plan tf-apply tf-destroy prod-build prod-up prod-migrate prod-seed prod-down prod-ps prod-logs prod-stats prod-smoke prod-push prod-backup restore-drill prod-restore backup-list backup-pull restore-drill-s3 obs-check secrets-test k8s-cluster k8s-secrets k8s-images k8s-deploy k8s-seed k8s-smoke k8s-status k8s-validate k8s-load-up k8s-load-down load-search load-crud load-generation load-hpa k8s-stop k8s-delete
 
 help: ## Список команд
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-12s\033[0m %s\n",$$1,$$2}'
@@ -10,8 +10,9 @@ help: ## Список команд
 up: ## Базові сервіси (app, reverb, pgsql, redis, rabbitmq)
 	$(SAIL) up -d
 
-up-ollama: ## + Ollama (profile ollama)
+up-ollama: ## + Ollama (profile ollama) і прогрів моделей
 	$(SAIL) --profile ollama up -d
+	@$(MAKE) --no-print-directory ai-warmup
 
 up-obs: ## + Prometheus/Loki/Grafana (profile obs)
 	$(SAIL) --profile obs up -d
@@ -19,8 +20,16 @@ up-obs: ## + Prometheus/Loki/Grafana (profile obs)
 up-workers: ## + воркери embeddings і generation окремими контейнерами (profile workers)
 	$(SAIL) --profile workers up -d
 
-up-all: ## Усе разом (обережно з RAM)
+up-all: ## Усе разом (обережно з RAM) і прогрів моделей
 	$(SAIL) --profile ollama --profile obs --profile workers up -d
+	@$(MAKE) --no-print-directory ai-warmup
+
+# Ollama стартує без моделей у пам'яті: без прогріву перший пошук впирається в таймаут і деградує до тексту.
+# curl чекає, поки Ollama почне слухати порт: `up -d` повертається раніше. Збій не фатальний (`-`) — пошук має fallback-и.
+ai-warmup: ## Завантажити моделі Ollama в пам'ять (2–4 хв на холодну)
+	@echo "Прогріваю моделі, це може тривати 2–4 хв…"
+	-@$(SAIL) exec -T laravel.test curl -sf --retry 30 --retry-delay 1 --retry-connrefused -o /dev/null http://ollama:11434/api/version
+	-@$(SAIL) artisan ai:warmup
 
 down: ## Зупинити всі сервіси (включно з profiles)
 	$(SAIL) --profile ollama --profile obs --profile workers --profile demo down
